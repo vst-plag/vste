@@ -114,11 +114,11 @@ function renderRailChannels() {
   const channels = rooms.filter(room => room.type === 'channel');
   const container = $('#rail-channels');
   container.classList.toggle('hidden', channels.length === 0);
-  container.innerHTML = channels.length ? `<div class="rail-divider" aria-hidden="true"></div><div class="rail-channel-label">КАНАЛЫ</div>${channels.map(room => {
+  container.innerHTML = channels.map(room => {
     const active = activeRoom?.id === room.id;
     const name = escapeHTML(room.displayName);
     return `<button type="button" class="rail-nav-button rail-channel ${active ? 'active' : ''}" data-rail-room-id="${escapeHTML(room.id)}" title="${name}" aria-label="Канал: ${name}" aria-current="${active ? 'true' : 'false'}"><span>${escapeHTML(initial(room.displayName))}</span></button>`;
-  }).join('')}` : '';
+  }).join('');
 }
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
