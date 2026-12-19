@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121316">
+  <meta name="description" content="Vibe — современный интерфейс чата в реальном времени: тёмная тема, матовое стекло, неоновые акценты.">
+  <title>Vibe — сообщения в реальном времени</title>
+
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='26' fill='%237C5CFF'/><text x='50' y='70' font-size='56' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'>V</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="app" id="app" data-view="list">
+
+    <!-- ========== 1. Левая узкая панель ========== -->
+    <aside class="rail glass" aria-label="Профиль и серверы">
+      <button class="rail-btn profile-btn" id="profileBtn" data-tip="Мой профиль" aria-label="Мой профиль">
+        <span class="avatar avatar-lg" style="--g1:#7C5CFF;--g2:#4F8CFF">
+          Я
+          <i class="dot dot-online" id="myStatus" title="В сети"></i>
+        </span>
+      </button>
+
+      <div class="rail-sep" role="separator"></div>
+
+      <nav class="rail-servers" aria-label="Серверы и комнаты">
+        <button class="server active" data-tip="Дизайн-студия" data-server="Дизайн-студия" aria-label="Дизайн-студия"><span>Д</span></button>
+        <button class="server" data-tip="Разработка" data-server="Разработка" aria-label="Разработка"><span>К</span></button>
+        <button class="server" data-tip="Комната отдыха" data-server="Комната отдыха" aria-label="Комната отдыха"><span>И</span></button>
+        <button class="server add" id="addServerBtn" data-tip="Добавить сервер" aria-label="Добавить сервер">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </nav>
+
+      <div class="rail-spacer"></div>
+
+      <button class="rail-btn" id="settingsBtn" data-tip="Настройки" aria-label="Настройки">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M4 7h16M4 12h16M4 17h16"/><circle cx="9" cy="7" r="2.2" fill="var(--card)"/><circle cx="15" cy="12" r="2.2" fill="var(--card)"/><circle cx="8" cy="17" r="2.2" fill="var(--card)"/>
+        </svg>
+      </button>
+    </aside>
+
+    <!-- ========== 2. Список чатов ========== -->
+    <aside class="sidebar glass" id="sidebar" aria-label="Список чатов">
+      <header class="sidebar-head">
+        <h1>Сообщения</h1>
+        <button class="icon-btn glow-on" id="newChatBtn" data-tip="Новый чат" aria-label="Новый чат">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </header>
+
+      <div class="search-box">
+        <svg class="ico search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+        <input type="search" id="chatSearch" placeholder="Поиск по чатам…" autocomplete="off" aria-label="Поиск по чатам">
+      </div>
+
+      <div class="tabs" id="tabs" role="tablist" aria-label="Фильтр чатов">
+        <button class="tab active" role="tab" aria-selected="true" data-tab="all">Все</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="personal">Личные</button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="group">Группы</button>
+      </div>
+
+      <div class="chat-list" id="chatList" role="list"></div>
+      <div class="list-empty" id="listEmpty" hidden>
+        <span>🔍</span>
+        <p>Ничего не найдено</p>
+      </div>
+    </aside>
+
+    <!-- ========== 3. Основное окно переписки ========== -->
+    <main class="chat" id="chatPane" aria-label="Переписка">
+      <header class="chat-head glass">
+        <button class="icon-btn back-btn" id="backBtn" aria-label="Назад к списку чатов">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
+        </button>
+
+        <div class="chat-head-info" id="chatHeadInfo"></div>
+
+        <div class="chat-head-actions">
+          <button class="icon-btn" id="chatSearchBtn" data-tip="Поиск по чату" aria-label="Поиск по чату">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+          </button>
+          <button class="icon-btn" id="callBtn" data-tip="Голосовой звонок" aria-label="Голосовой звонок">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 2 .7 2.9a2 2 0 0 1-.4 2.1L8.1 9.9a16 16 0 0 0 6 6l1.2-1.3a2 2 0 0 1 2.1-.4c.9.3 1.9.6 2.9.7a2 2 0 0 1 1.7 2z"/></svg>
+          </button>
+          <button class="icon-btn" id="videoBtn" data-tip="Видеозвонок" aria-label="Видеозвонок">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.2v9.4l-6-3.2z"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div class="chat-search-bar" id="chatSearchBar" hidden>
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/></svg>
+        <input type="search" id="msgSearch" placeholder="Найти в этом чате…" autocomplete="off" aria-label="Поиск по чату">
+        <span class="search-count" id="msgSearchCount"></span>
+        <button class="icon-btn" id="chatSearchClose" aria-label="Закрыть поиск">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="messages" id="messages" tabindex="0" aria-live="polite"></div>
+
+      <!-- ========== Поле ввода ========== -->
+      <footer class="composer glass">
+        <div class="reply-bar" id="replyBar" hidden>
+          <div class="reply-bar-info">
+            <strong id="replyBarName"></strong>
+            <span id="replyBarText"></span>
+          </div>
+          <button class="icon-btn sm" id="replyBarClose" aria-label="Отменить ответ">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <div class="attach-chip" id="attachChip" hidden>
+          <img id="attachThumb" alt="">
+          <span id="attachName"></span>
+          <button class="icon-btn sm" id="attachRemove" aria-label="Убрать вложение">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </div>
+
+        <div class="composer-row">
+          <button class="icon-btn" id="attachBtn" data-tip="Прикрепить файл" aria-label="Прикрепить файл">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.4 11.1l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.9-7.8"/></svg>
+          </button>
+
+          <div class="input-wrap">
+            <textarea id="msgInput" rows="1" placeholder="Написать сообщение…" aria-label="Текст сообщения"></textarea>
+          </div>
+
+          <button class="icon-btn" id="emojiBtn" data-tip="Эмодзи" aria-label="Эмодзи">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.2s1.4 1.9 3.5 1.9 3.5-1.9 3.5-1.9"/><circle cx="9" cy="10" r="1.1" fill="currentColor" stroke="none"/><circle cx="15" cy="10" r="1.1" fill="currentColor" stroke="none"/></svg>
+          </button>
+
+          <button class="send-btn" id="sendBtn" aria-label="Отправить" disabled>
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 3.2L10.4 14.3"/><path d="M21.5 3.2l-6.8 17.6-4.3-7.5-7.5-4.3z"/></svg>
+          </button>
+        </div>
+
+        <div class="emoji-panel" id="emojiPanel" hidden aria-label="Панель эмодзи"></div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Поповер реакций -->
+  <div class="emoji-pop" id="emojiPop" hidden role="menu" aria-label="Добавить реакцию"></div>
+
+  <!-- Тосты -->
+  <div class="toast-wrap" id="toastWrap" aria-live="polite"></div>
+
+  <input type="file" id="fileInput" accept="image/*" hidden>
+
+  <noscript>
+    <div class="noscript">Для работы интерфейса чата включите JavaScript.</div>
+  </noscript>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
