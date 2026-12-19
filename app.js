@@ -194,8 +194,19 @@ $('#file-input').addEventListener('change', async e => {
   finally { setBusy(button, false); }
 });
 
-// STUN помогает установить прямое соединение. Для сетей с ограничениями добавьте свой TURN.
+// STUN используется как запасной вариант, если функция TURN ещё не настроена.
 const ICE_SERVERS = [{urls:'stun:stun.l.google.com:19302'}];
+async function getIceServers() {
+  try {
+    const {data, error} = await client.functions.invoke('turn-credentials', {body:{}});
+    if (error || !Array.isArray(data?.iceServers) || !data.iceServers.length) throw error || new Error('Некорректный ответ TURN');
+    return data.iceServers;
+  } catch (error) {
+    console.warn('TURN недоступен:', error);
+    notify('TURN не настроен или недоступен. Попробуем прямое соединение.');
+    return ICE_SERVERS;
+  }
+}
 let callChannel = null, call = null, signalQueue = Promise.resolve(), pendingIce = new Map();
 function subscribeCalls() {
   if (callChannel) client.removeChannel(callChannel);
@@ -221,7 +232,9 @@ async function setupPeer(video) {
   const stream = await navigator.mediaDevices.getUserMedia({audio:true, video});
   if (call !== current) { stream.getTracks().forEach(t => t.stop()); return null; }
   current.stream = stream;
-  const pc = new RTCPeerConnection({iceServers:ICE_SERVERS}); current.pc = pc;
+  const iceServers = await getIceServers();
+  if (call !== current) { stream.getTracks().forEach(t => t.stop()); return null; }
+  const pc = new RTCPeerConnection({iceServers}); current.pc = pc;
   stream.getTracks().forEach(track => pc.addTrack(track, stream));
   $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video);
   pc.ontrack = event => { const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
