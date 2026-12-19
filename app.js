@@ -42,6 +42,7 @@ async function startSession(currentUser) {
 function resetSession() {
   finishCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
+  if ($('#invite-dialog').open) $('#invite-dialog').close();
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -93,6 +94,7 @@ function updateChatHeader() {
   $('#chat-avatar').textContent = activeRoom.type === 'channel' ? '♬' : initial(activeRoom.displayName);
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
   const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id;
+  $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
   $('#audio-call').classList.toggle('hidden', activeRoom.type !== 'direct'); $('#video-call').classList.toggle('hidden', activeRoom.type !== 'direct');
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
@@ -165,6 +167,48 @@ $('#message-form').addEventListener('submit', async e => {
   try { const {error} = await client.from('messages').insert({room_id:roomId,sender_id:user.id,content}); if (error) throw error; if (input.value.trim() === content) input.value = ''; await Promise.all([loadMessages(roomId), loadRooms()]); $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
 });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
+
+
+// Приглашение доступно только создателю канала; те же права проверяет RPC.
+let inviteRoomId = null, inviteSelection = [], inviteSearchTimer;
+function renderInviteSelection() {
+  $('#invite-selected').innerHTML = inviteSelection.map(p => `<button type="button" class="selected-chip" data-id="${p.id}">${escapeHTML(p.nickname)} ×</button>`).join('');
+}
+async function findInviteUsers() {
+  const query = $('#invite-search').value.trim(), roomId = inviteRoomId;
+  if (!query || !roomId) { $('#invite-results').innerHTML = ''; return; }
+  const safe = query.replace(/[\\%_]/g, '\\$&');
+  const {data, error} = await client.from('profiles').select('id,nickname').neq('id', user.id).ilike('nickname', `%${safe}%`).limit(30);
+  if (error) throw error;
+  if (!$('#invite-dialog').open || inviteRoomId !== roomId || $('#invite-search').value.trim() !== query) return;
+  const room = rooms.find(r => r.id === roomId);
+  const members = new Set((room?.room_members || []).map(m => m.user_id));
+  const available = data.filter(p => !members.has(p.id) && !inviteSelection.some(s => s.id === p.id));
+  $('#invite-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar">${escapeHTML(initial(p.nickname))}</span>${escapeHTML(p.nickname)}</button>`).join('') : '<div class="list-empty">Пользователи не найдены или уже добавлены</div>';
+}
+$('#invite-members').addEventListener('click', () => {
+  if (!activeRoom || activeRoom.type !== 'channel' || activeRoom.created_by !== user.id) return;
+  inviteRoomId = activeRoom.id; inviteSelection = []; renderInviteSelection();
+  $('#invite-search').value = ''; $('#invite-results').innerHTML = ''; $('#invite-dialog').showModal();
+});
+$('#close-invite').addEventListener('click', () => $('#invite-dialog').close());
+$('#invite-search').addEventListener('input', () => { clearTimeout(inviteSearchTimer); inviteSearchTimer = setTimeout(() => findInviteUsers().catch(fail), 250); });
+$('#invite-results').addEventListener('click', e => {
+  const button = e.target.closest('[data-id]'); if (!button) return;
+  if (inviteSelection.length >= 100) return notify('Можно выбрать не более 100 пользователей.');
+  if (!inviteSelection.some(p => p.id === button.dataset.id)) inviteSelection.push({id:button.dataset.id,nickname:button.dataset.name});
+  renderInviteSelection(); $('#invite-search').value = ''; $('#invite-results').innerHTML = '';
+});
+$('#invite-selected').addEventListener('click', e => { const button = e.target.closest('[data-id]'); if (!button) return; inviteSelection = inviteSelection.filter(p => p.id !== button.dataset.id); renderInviteSelection(); });
+$('#invite-form').addEventListener('submit', async e => {
+  e.preventDefault(); if (!inviteSelection.length) return notify('Выберите хотя бы одного пользователя.');
+  const button = e.submitter, roomId = inviteRoomId; setBusy(button, true);
+  try {
+    const {data, error} = await client.rpc('add_channel_members', {p_room_id:roomId, p_members:inviteSelection.map(p => p.id)});
+    if (error) throw error;
+    $('#invite-dialog').close(); await loadRooms(); notify(data ? `Участников добавлено: ${data}` : 'Эти пользователи уже состоят в канале.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
 
 // Файлы находятся в приватном бакете: временные ссылки получают только участники комнаты.
 function renderAttachment(message, url) {
