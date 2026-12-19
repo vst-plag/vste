@@ -5,6 +5,8 @@ const SUPABASE_ANON_KEY = 'sb_publishable_BGvxljROPAMOQhYg6UJc5Q_bKKjc1g8';
 const $ = (selector) => document.querySelector(selector);
 const escapeHTML = (value = '') => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const initial = (name) => (name || '?').trim().charAt(0).toUpperCase();
+const validColor = (value) => /^#[0-9a-f]{6}$/i.test(value || '') ? value : '#7775f8';
+const usernameLabel = (value) => value ? '@' + value : 'Имя пользователя не задано';
 const formatTime = (date) => {
   const d = new Date(date), now = new Date();
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
@@ -36,7 +38,7 @@ async function startSession(currentUser) {
   user = currentUser;
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
-  profile = data; $('#profile-name').textContent = profile.nickname; $('#profile-avatar').textContent = initial(profile.nickname);
+  profile = data; applyProfile();
   showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
   clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) loadRooms().catch(console.error); }, 20000);
 }
@@ -44,6 +46,8 @@ function resetSession() {
   finishCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
   clearInterval(roomRefreshInterval);
+  if ($('#profile-dialog').open) $('#profile-dialog').close();
+  document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
@@ -67,7 +71,7 @@ function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeo
 async function loadRooms() {
   if (!user) return;
   const uid = user.id, version = ++loadVersion;
-  const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname))').order('created_at', {ascending:false});
+  const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname,username,avatar_color))').order('created_at', {ascending:false});
   if (error) throw error;
   const ids = data.map(r => r.id);
   // Последние сообщения загружаются отдельно: RLS ограничивает выборку доступными комнатами.
@@ -92,18 +96,20 @@ async function loadRooms() {
 }
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
-  const list = rooms.filter(r => (filter === 'all' || r.type === filter) && r.displayName.toLocaleLowerCase().includes(query));
+  const list = rooms.filter(r => (filter === 'all' || r.type === filter) && (r.displayName.toLocaleLowerCase().includes(query) || (r.type === 'direct' && r.room_members.some(m => m.user_id !== user.id && m.profiles?.username?.includes(query.replace(/^@/, ''))))));
   $('#room-count').textContent = rooms.length; $('#list-count').textContent = list.length;
-  $('#room-list').innerHTML = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}">${r.type === 'channel' ? '♬' : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
+  $('#room-list').innerHTML = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${validColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
 }
 function updateChatHeader() {
   if (!activeRoom) return;
   $('#chat-title').textContent = activeRoom.displayName;
   const count = activeRoom.room_members.length;
   const kind = {direct:'Личный чат',group:'Группа',channel:'Канал'}[activeRoom.type];
-  $('#chat-subtitle').textContent = `${kind} · участников: ${count}`;
+  const other = activeRoom.type === 'direct' ? activeRoom.room_members.find(m => m.user_id !== user.id)?.profiles : null;
+  $('#chat-subtitle').textContent = other?.username ? `@${other.username} · ${kind}` : `${kind} · участников: ${count}`;
   $('#chat-avatar').textContent = activeRoom.type === 'channel' ? '♬' : initial(activeRoom.displayName);
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
+  $('#chat-avatar').style.background = other ? validColor(other.avatar_color) : '';
   const myRole = activeRoom.room_members.find(m => m.user_id === user.id)?.role;
   const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel');
@@ -131,13 +137,10 @@ async function loadMessages(roomId) {
 async function findUsers() {
   const query = $('#user-search').value.trim();
   if (!query) { $('#user-results').innerHTML = ''; return; }
-  // Спецсимволы LIKE экранируются, чтобы поиск оставался буквальным.
-  const safe = query.replace(/[\\%_]/g, '\\$&');
-  const {data, error} = await client.from('profiles').select('id,nickname').neq('id', user.id).ilike('nickname', `%${safe}%`).limit(20);
-  if (error) throw error;
+  const data = await searchProfiles(query);
   if ($('#user-search').value.trim() !== query) return;
   const available = data.filter(p => !selectedUsers.some(s => s.id === p.id));
-  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar">${escapeHTML(initial(p.nickname))}</span>${escapeHTML(p.nickname)}</button>`).join('') : '<div class="list-empty">Пользователи не найдены</div>';
+  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${validColor(p.avatar_color)}">${escapeHTML(initial(p.nickname))}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены</div>';
 }
 function renderSelected() { $('#selected-users').innerHTML = selectedUsers.map(p => `<button type="button" class="selected-chip" data-id="${p.id}">${escapeHTML(p.nickname)} ×</button>`).join(''); }
 function openDialog() { selectedUsers = []; renderSelected(); $('#room-form').reset(); $('#user-results').innerHTML = ''; updateRoomType(); $('#room-dialog').showModal(); }
@@ -145,7 +148,7 @@ function updateRoomType() { const direct = $('#room-type').value === 'direct'; $
 
 document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', () => {
   authMode = button.dataset.auth; document.querySelectorAll('[data-auth]').forEach(b => b.classList.toggle('active', b === button));
-  $('#nickname-label').classList.toggle('hidden', authMode !== 'signup'); $('#nickname').required = authMode === 'signup'; $('#auth-submit').innerHTML = authMode === 'signup' ? 'Создать аккаунт <span>→</span>' : 'Войти <span>→</span>';
+  $('#nickname-label').classList.toggle('hidden', authMode !== 'signup'); $('#nickname').required = authMode === 'signup'; $('#username-label').classList.toggle('hidden', authMode !== 'signup'); $('#username').required = authMode === 'signup'; $('#auth-submit').innerHTML = authMode === 'signup' ? 'Создать аккаунт <span>→</span>' : 'Войти <span>→</span>';
 }));
 $('#auth-form').addEventListener('submit', async e => {
   e.preventDefault(); if (!client) return notify('Сначала укажите ключи Supabase в app.js');
@@ -154,7 +157,8 @@ $('#auth-form').addEventListener('submit', async e => {
     const email = $('#email').value.trim(), password = $('#password').value;
     if (authMode === 'signup') {
       const nickname = $('#nickname').value.trim(); if (nickname.length < 2) throw new Error('Никнейм должен содержать не менее 2 символов');
-      const {data, error} = await client.auth.signUp({email, password, options:{data:{nickname}}}); if (error) throw error;
+      const username = $('#username').value.trim().toLowerCase(); if (!/^[a-z0-9_]{3,24}$/.test(username)) throw new Error('Имя пользователя: 3–24 латинские буквы, цифры или _.');
+      const {data, error} = await client.auth.signUp({email, password, options:{data:{nickname,username}}}); if (error) { if (/database error saving new user/i.test(error.message)) throw new Error('Не удалось создать аккаунт. Возможно, это имя пользователя уже занято.'); throw error; }
       if (!data.session) notify('Проверьте почту и подтвердите регистрацию, затем войдите.');
     } else { const {error} = await client.auth.signInWithPassword({email,password}); if (error) throw error; }
   } catch (error) { fail(error); } finally { setBusy(button, false); }
@@ -182,6 +186,52 @@ $('#message-form').addEventListener('submit', async e => {
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
 
 
+
+// Никнейм виден в чатах, а уникальное имя пользователя помогает находить аккаунт.
+function applyProfile() {
+  $('#profile-name').textContent = profile.nickname;
+  $('#profile-avatar').textContent = initial(profile.nickname);
+  $('#profile-avatar').style.background = validColor(profile.avatar_color);
+  document.documentElement.style.setProperty('--accent', validColor(profile.accent_color));
+}
+async function searchProfiles(query) {
+  const nicknameQuery = query.replace(/[\\%_]/g, '\\$&');
+  const handleQuery = query.replace(/^@/, '').replace(/[\\%_]/g, '\\$&');
+  if (!handleQuery) return [];
+  const [names, handles] = await Promise.all([
+    client.from('profiles').select('id,nickname,username,avatar_color').neq('id', user.id).ilike('nickname', `%${nicknameQuery}%`).limit(30),
+    client.from('profiles').select('id,nickname,username,avatar_color').neq('id', user.id).ilike('username', `%${handleQuery}%`).limit(30)
+  ]);
+  if (names.error) throw names.error; if (handles.error) throw handles.error;
+  return [...new Map([...names.data, ...handles.data].map(p => [p.id, p])).values()].slice(0, 30);
+}
+function updateProfilePreview() {
+  const name = $('#profile-nickname').value.trim() || 'Ваш никнейм';
+  const handle = $('#profile-username').value.trim().toLowerCase();
+  $('#preview-name').textContent = name; $('#preview-username').textContent = usernameLabel(handle);
+  $('#preview-avatar').textContent = initial(name); $('#preview-avatar').style.background = validColor($('#avatar-color').value);
+}
+$('#profile-button').addEventListener('click', () => {
+  if (!profile) return;
+  $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
+  $('#avatar-color').value = validColor(profile.avatar_color); $('#accent-color').value = validColor(profile.accent_color);
+  updateProfilePreview(); $('#profile-dialog').showModal();
+});
+$('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
+['#profile-nickname','#profile-username','#avatar-color'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
+$('#profile-form').addEventListener('submit', async e => {
+  e.preventDefault(); const button = e.submitter; const nickname = $('#profile-nickname').value.trim();
+  const username = $('#profile-username').value.trim().toLowerCase();
+  if (nickname.length < 2) return notify('Никнейм должен содержать не менее 2 символов.');
+  if (!/^[a-z0-9_]{3,24}$/.test(username)) return notify('Имя пользователя: 3–24 латинские буквы, цифры или _.');
+  setBusy(button, true);
+  try {
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_color:validColor($('#avatar-color').value), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
+    if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
+    profile = data; applyProfile(); $('#profile-dialog').close(); await loadRooms(); notify('Профиль обновлён.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+
 // Участники и права администраторов; все проверки повторяются в базе.
 function renderMembers() {
   const room = activeRoom;
@@ -198,7 +248,7 @@ function renderMembers() {
     const role = isOwner ? 'Создатель' : isAdmin ? 'Администратор' : 'Участник';
     const roleButton = owner && !isOwner ? `<button class="member-action" data-action="role" data-id="${m.user_id}" data-admin="${isAdmin}">${isAdmin ? 'Снять админа' : 'Сделать админом'}</button>` : '';
     const removeButton = !isOwner && m.user_id !== user.id && (owner || (admin && !isAdmin)) ? `<button class="member-action danger" data-action="remove" data-id="${m.user_id}">Удалить</button>` : '';
-    return `<div class="member-row"><span class="avatar">${escapeHTML(initial(m.profiles?.nickname))}</span><div class="member-info"><strong>${name}</strong><small>${role}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
+    return `<div class="member-row"><span class="avatar" style="background:${validColor(m.profiles?.avatar_color)}">${escapeHTML(initial(m.profiles?.nickname))}</span><div class="member-info"><strong>${name}</strong><small>${role}${m.profiles?.username ? ' · @' + escapeHTML(m.profiles.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
   }).join('');
 }
 $('#view-members').addEventListener('click', () => { if (!activeRoom || activeRoom.type !== 'channel') return; renderMembers(); $('#members-dialog').showModal(); });
@@ -231,14 +281,12 @@ function renderInviteSelection() {
 async function findInviteUsers() {
   const query = $('#invite-search').value.trim(), roomId = inviteRoomId;
   if (!query || !roomId) { $('#invite-results').innerHTML = ''; return; }
-  const safe = query.replace(/[\\%_]/g, '\\$&');
-  const {data, error} = await client.from('profiles').select('id,nickname').neq('id', user.id).ilike('nickname', `%${safe}%`).limit(30);
-  if (error) throw error;
+  const data = await searchProfiles(query);
   if (!$('#invite-dialog').open || inviteRoomId !== roomId || $('#invite-search').value.trim() !== query) return;
   const room = rooms.find(r => r.id === roomId);
   const members = new Set((room?.room_members || []).map(m => m.user_id));
   const available = data.filter(p => !members.has(p.id) && !inviteSelection.some(s => s.id === p.id));
-  $('#invite-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar">${escapeHTML(initial(p.nickname))}</span>${escapeHTML(p.nickname)}</button>`).join('') : '<div class="list-empty">Пользователи не найдены или уже добавлены</div>';
+  $('#invite-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${validColor(p.avatar_color)}">${escapeHTML(initial(p.nickname))}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены или уже добавлены</div>';
 }
 $('#invite-members').addEventListener('click', () => {
   if (!activeRoom || activeRoom.type !== 'channel' || activeRoom.created_by !== user.id) return;
