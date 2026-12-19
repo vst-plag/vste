@@ -471,11 +471,20 @@ async function sendSignal(kind, payload = {}) {
   const {error} = await client.from('call_signals').insert({room_id:call.roomId,call_id:call.id,sender_id:user.id,recipient_id:call.peerId,kind,payload});
   if (error) throw error;
 }
+function setCallMinimized(minimized) {
+  $('#call-dialog').classList.toggle('minimized', minimized);
+  $('#call-toggle').textContent = minimized ? 'Развернуть' : 'Свернуть';
+  $('#call-toggle').title = minimized ? 'Развернуть окно звонка' : 'Свернуть окно звонка';
+  $('#call-toggle').setAttribute('aria-expanded', String(!minimized));
+}
 function showCall(name, status, incoming = false) {
   $('#call-name').textContent = name; $('#call-status').textContent = status;
   $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
   $('#call-hangup').textContent = incoming ? 'Отклонить' : 'Завершить';
-  if (!$('#call-dialog').open) $('#call-dialog').showModal();
+  if (!$('#call-dialog').open) {
+    setCallMinimized(false);
+    $('#call-dialog').show();
+  }
 }
 async function setupPeer(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
@@ -558,6 +567,7 @@ function finishCall(tellPeer) {
 }
 $('#audio-call').addEventListener('click', () => beginCall(false));
 $('#video-call').addEventListener('click', () => beginCall(true));
+$('#call-toggle').addEventListener('click', () => setCallMinimized(!$('#call-dialog').classList.contains('minimized')));
 $('#call-accept').addEventListener('click', acceptCall);
 $('#call-hangup').addEventListener('click', () => finishCall(true));
 $('#call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishCall(true); });
