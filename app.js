@@ -94,6 +94,7 @@ async function loadRooms() {
   const communityResult = await client.rpc('list_my_communities');
   if (communityResult.error && !['PGRST202','42883'].includes(communityResult.error.code)) throw communityResult.error;
   const loadedCommunities = communityResult.error ? [] : (communityResult.data || []);
+  await Promise.all(loadedCommunities.map(resolveAvatar));
   await Promise.all(data.flatMap(r => r.room_members.map(m => resolveAvatar(m.profiles))));
   const ids = data.map(r => r.id);
   // Последние сообщения загружаются отдельно: RLS ограничивает выборку доступными комнатами.
@@ -111,6 +112,7 @@ async function loadRooms() {
     const refreshed = rooms.find(r => r.id === activeRoom.id);
     if (refreshed) { activeRoom = refreshed; updateChatHeader(); if ($('#members-dialog').open) renderMembers(); }
     else {
+      if (call?.roomId === activeRoom.id) finishCall(false); if (groupCall?.roomId === activeRoom.id) finishGroupCall(false);
       activeRoom = null; $('#messages').innerHTML = ''; $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); $('#app').classList.remove('chat-open');
       if ($('#members-dialog').open) $('#members-dialog').close(); if ($('#invite-dialog').open) $('#invite-dialog').close();
       syncCallDock(); notify('Доступ к чату больше недоступен.');
@@ -120,7 +122,7 @@ async function loadRooms() {
 }
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
-  servers.innerHTML = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}"><span>${escapeHTML(initial(c.name))}</span></button>`).join('');
+  servers.innerHTML = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}">${c.avatar_url ? `<img class="community-icon" src="${escapeHTML(c.avatar_url)}" alt="">` : `<span>${escapeHTML(initial(c.name))}</span>`}</button>`).join('');
 }
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
@@ -133,6 +135,8 @@ function renderRooms() {
   for (const selector of ['.sidebar-search', '.sidebar-header', '#filters', '.list-heading', '#room-list']) $(selector).classList.toggle('hidden', !!community);
   if (community) {
     $('#community-name').textContent = community.name;
+    $('#community-description').textContent = community.description || ''; $('#community-description').classList.toggle('hidden', !community.description);
+    $('#community-settings-open').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-channel-list').innerHTML = community.channels.map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}</button>`).join('');
   }
@@ -183,6 +187,10 @@ function updateChatHeader() {
   const canWrite = !!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel' || !!community);
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
+  const canDelete = activeRoom.type === 'direct' || (activeRoom.type === 'group' && activeRoom.created_by === user.id) || (!!community && community.owner_id === user.id);
+  $('#delete-room').classList.toggle('hidden', !canDelete);
+  $('#delete-room').title = community ? 'Удалить канал для всех' : 'Удалить переписку для всех';
+  $('#delete-room').setAttribute('aria-label', $('#delete-room').title);
   $('#audio-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type));
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
@@ -260,7 +268,7 @@ $('.rail').addEventListener('click', e => {
     selectedCommunityId = communityButton.dataset.communityId;
     const community = communities.find(c => c.id === selectedCommunityId);
     const roomId = community?.channels.find(id => rooms.some(room => room.id === id));
-    if (roomId) openRoom(roomId).catch(fail); else { renderRooms(); $('#app').classList.remove('chat-open'); syncCallDock(); }
+    if (roomId) openRoom(roomId).catch(fail); else { activeRoom = null; $('#messages').replaceChildren(); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); renderRooms(); $('#app').classList.remove('chat-open'); syncCallDock(); }
     return;
   }
   const filterButton = e.target.closest('[data-rail-filter]');
@@ -497,6 +505,77 @@ $('#invite-form').addEventListener('submit', async e => {
       : await client.rpc('add_channel_members', {p_room_id:roomId, p_members:inviteSelection.map(p => p.id)});
     if (error) throw error;
     $('#invite-dialog').close(); await loadRooms(); notify(data ? `Участников добавлено: ${data}` : 'Эти пользователи уже состоят в канале.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+
+// Удаление необратимо и проверяется повторно на сервере.
+$('#delete-room').addEventListener('click', async () => {
+  const room = activeRoom; if (!room) return;
+  const community = communities.find(c => c.channels.includes(room.id));
+  const type = community ? 'канал' : room.type === 'group' ? 'группу' : 'личную переписку';
+  if (!window.confirm(`Удалить ${type} «${room.displayName}» и все сообщения для всех участников? Это нельзя отменить. Файлы в хранилище останутся и потребуют отдельной очистки.`)) return;
+  const button = $('#delete-room'); setBusy(button, true);
+  try {
+    const {error} = await client.rpc(community ? 'delete_community_channel' : 'delete_conversation', {p_room_id:room.id});
+    if (error) throw error;
+    if (call?.roomId === room.id) finishCall(false); if (groupCall?.roomId === room.id) finishGroupCall(false);
+    if (activeRoom?.id === room.id) { activeRoom = null; $('#messages').replaceChildren(); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); $('#app').classList.remove('chat-open'); syncCallDock(); }
+    await loadRooms(); notify('Удалено для всех участников.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+
+let settingsCommunityId = null, communityIconFile = null, communityRemoveIcon = false, communityIconPreview = null;
+function clearCommunityIconPreview() { if (communityIconPreview) URL.revokeObjectURL(communityIconPreview); communityIconPreview = null; }
+function showCommunitySettingsPreview(c) {
+  const preview = $('#community-settings-preview');
+  preview.innerHTML = communityIconPreview ? `<img src="${escapeHTML(communityIconPreview)}" alt="">` : !communityRemoveIcon && c?.avatar_url ? `<img src="${escapeHTML(c.avatar_url)}" alt="">` : escapeHTML(initial($('#community-settings-name').value));
+}
+$('#community-settings-open').addEventListener('click', () => {
+  const c = communities.find(x => x.id === selectedCommunityId); if (!c || c.owner_id !== user.id) return;
+  settingsCommunityId = c.id; communityIconFile = null; communityRemoveIcon = false; clearCommunityIconPreview();
+  $('#community-settings-name').value = c.name; $('#community-settings-description').value = c.description || ''; $('#community-settings-icon').value = '';
+  showCommunitySettingsPreview(c); $('#community-settings-dialog').showModal();
+});
+$('#community-settings-close').addEventListener('click', () => $('#community-settings-dialog').close());
+$('#community-settings-dialog').addEventListener('close', () => { clearCommunityIconPreview(); communityIconFile = null; settingsCommunityId = null; });
+$('#community-settings-name').addEventListener('input', () => showCommunitySettingsPreview(communities.find(c => c.id === settingsCommunityId)));
+$('#community-settings-icon').addEventListener('change', e => {
+  const file = e.target.files[0]; if (!file) return;
+  if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type) || file.size > 3 * 1024 * 1024) { e.target.value = ''; return notify('Выберите JPG, PNG, WebP или GIF размером до 3 МБ.'); }
+  clearCommunityIconPreview(); communityIconFile = file; communityRemoveIcon = false; communityIconPreview = URL.createObjectURL(file); showCommunitySettingsPreview();
+});
+$('#community-settings-remove-icon').addEventListener('click', () => { clearCommunityIconPreview(); communityIconFile = null; communityRemoveIcon = true; $('#community-settings-icon').value = ''; showCommunitySettingsPreview(); });
+$('#community-settings-form').addEventListener('submit', async e => {
+  e.preventDefault(); const id = settingsCommunityId, c = communities.find(x => x.id === id), button = e.submitter;
+  if (!c || c.owner_id !== user.id) return;
+  const name = $('#community-settings-name').value.trim(), description = $('#community-settings-description').value.trim(), file = communityIconFile;
+  if (!name) return; setBusy(button, true); let uploaded = null, saved = false;
+  try {
+    let path = communityRemoveIcon ? null : c.avatar_path || null;
+    if (file) {
+      uploaded = `${user.id}/${crypto.randomUUID()}`;
+      const result = await client.storage.from('profile-avatars').upload(uploaded, file, {contentType:file.type,upsert:false});
+      if (result.error) { uploaded = null; throw result.error; } path = uploaded;
+    }
+    const {error} = await client.rpc('update_community_settings', {p_community_id:id,p_name:name,p_description:description,p_avatar_path:path});
+    if (error) throw error; saved = true;
+    if (settingsCommunityId === id && $('#community-settings-dialog').open) $('#community-settings-dialog').close();
+    await loadRooms(); notify('Настройки сообщества сохранены.');
+  } catch (error) {
+    if (uploaded && !saved) client.storage.from('profile-avatars').remove([uploaded]).catch(console.error);
+    fail(error);
+  } finally { setBusy(button, false); }
+});
+$('#delete-community').addEventListener('click', async () => {
+  const id = settingsCommunityId, c = communities.find(x => x.id === id); if (!c || c.owner_id !== user.id) return;
+  if (!window.confirm(`Удалить сообщество «${c.name}», все его каналы и сообщения для всех участников? Это нельзя отменить. Файлы в хранилище останутся и потребуют отдельной очистки.`)) return;
+  const button = $('#delete-community'); setBusy(button, true);
+  try {
+    const {error} = await client.rpc('delete_community', {p_community_id:id}); if (error) throw error;
+    if (settingsCommunityId === id && $('#community-settings-dialog').open) $('#community-settings-dialog').close();
+    if (selectedCommunityId === id) selectedCommunityId = null;
+    if (activeRoom && c.channels.includes(activeRoom.id)) { activeRoom = null; $('#messages').replaceChildren(); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); $('#app').classList.remove('chat-open'); syncCallDock(); }
+    await loadRooms(); notify('Сообщество удалено.');
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
