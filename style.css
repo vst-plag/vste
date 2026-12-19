@@ -42,3 +42,6 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 .brand-icon,.create-button{display:grid;place-items:center;width:35px;height:35px;padding:0;flex-shrink:0;line-height:1}
 .brand-icon svg,.create-button svg{display:block;width:20px;height:20px}
 @media(max-width:700px){.rail .brand-icon{width:30px;height:30px}.rail .brand-icon svg{width:18px;height:18px}}
+/* Значки фиксируются точно в геометрическом центре своих кнопок. */
+.brand-icon,.create-button{position:relative}
+.brand-icon svg,.create-button svg{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%)}
