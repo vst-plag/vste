@@ -57,7 +57,7 @@ async function startSession(currentUser) {
   clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) loadRooms().catch(console.error); }, 20000);
 }
 function resetSession() {
-  finishCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
+  finishCall(false); finishGroupCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
@@ -130,7 +130,7 @@ function updateChatHeader() {
   const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel');
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
-  $('#audio-call').classList.toggle('hidden', activeRoom.type !== 'direct'); $('#video-call').classList.toggle('hidden', activeRoom.type !== 'direct');
+  $('#audio-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type));
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
@@ -511,7 +511,7 @@ function subscribeCalls() {
   if (callChannel) client.removeChannel(callChannel);
   callChannel = client.channel('call-signals-' + user.id)
     .on('postgres_changes', {event:'INSERT',schema:'public',table:'call_signals',filter:`recipient_id=eq.${user.id}`}, ({new: signal}) => {
-      signalQueue = signalQueue.then(() => handleSignal(signal)).catch(error => { fail(error); finishCall(true); });
+      signalQueue = signalQueue.then(() => handleSignal(signal)).catch(error => { fail(error); if (signal.kind.startsWith('group_')) finishGroupCall(true); else finishCall(true); });
     }).subscribe();
 }
 async function sendSignal(kind, payload = {}) {
@@ -557,7 +557,7 @@ async function setupPeer(video) {
 }
 function startCallTimer(current) { current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true); } }, 60000); }
 async function beginCall(video) {
-  if (call) return notify('Сначала завершите текущий звонок.');
+  if (call || groupCall) return notify('Сначала завершите текущий звонок.');
   const room = activeRoom, other = room?.room_members.find(m => m.user_id !== user.id);
   if (!room || room.type !== 'direct' || !other) return;
   call = {id:crypto.randomUUID(),roomId:room.id,peerId:other.user_id,video,ice:[],stream:null,pc:null};
@@ -577,13 +577,14 @@ async function applyIce() {
 }
 async function handleSignal(signal) {
   if (!user || signal.recipient_id !== user.id || Date.now() - new Date(signal.created_at).getTime() > 120000) return;
+  if (signal.kind.startsWith('group_')) return handleGroupSignal(signal);
   if (signal.kind === 'ice' && (!call || call.id !== signal.call_id)) {
     // ICE может прийти до offer. Храним ограниченный буфер недолго.
     if (!pendingIce.has(signal.call_id)) { if (pendingIce.size >= 20) pendingIce.delete(pendingIce.keys().next().value); pendingIce.set(signal.call_id, []); setTimeout(() => pendingIce.delete(signal.call_id), 120000); }
     const list = pendingIce.get(signal.call_id); if (list.length < 100) list.push(signal.payload); return;
   }
   if (signal.kind === 'offer') {
-    if (call) {
+    if (call || groupCall) {
       // Не прерываем существующий звонок, но сообщаем второму абоненту, что занято.
       await client.from('call_signals').insert({room_id:signal.room_id,call_id:signal.call_id,sender_id:user.id,recipient_id:signal.sender_id,kind:'decline',payload:{}}); return;
     }
@@ -617,11 +618,193 @@ function finishCall(tellPeer) {
   $('#local-video').srcObject = null; $('#remote-video').srcObject = null; $('#remote-audio').srcObject = null;
   $('#call-videos').classList.add('hidden'); if ($('#call-dialog').open) $('#call-dialog').close();
 }
-$('#audio-call').addEventListener('click', () => beginCall(false));
-$('#video-call').addEventListener('click', () => beginCall(true));
+$('#audio-call').addEventListener('click', () => activeRoom?.type === 'group' ? beginGroupCall(false) : beginCall(false));
+$('#video-call').addEventListener('click', () => activeRoom?.type === 'group' ? beginGroupCall(true) : beginCall(true));
 $('#call-toggle').addEventListener('click', () => setCallMinimized(!$('#call-dialog').classList.contains('minimized')));
 $('#call-accept').addEventListener('click', acceptCall);
 $('#call-hangup').addEventListener('click', () => finishCall(true));
 $('#call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishCall(true); });
 $('#call-mute').addEventListener('click', () => { const track = call?.stream?.getAudioTracks()[0]; if (!track) return; track.enabled = !track.enabled; $('#call-mute').textContent = track.enabled ? '🎙' : '🔇'; $('#call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон'; });
+
+// Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
+let groupCall = null;
+const MAX_GROUP_CALL_MEMBERS = 4;
+function createGroupState(room, id, video, initiator, incoming) {
+  return {id, roomId:room.id, roomName:room.displayName, video, initiator, incoming, localId:user.id,
+    members:room.room_members.map(m => ({id:m.user_id, name:m.profiles?.nickname || 'Участник'})),
+    joined:false, stream:null, iceServers:null, peers:new Map(), pendingIce:new Map(), declined:new Set(), timer:null};
+}
+function groupName(g, id) { return g.members.find(m => m.id === id)?.name || 'Участник'; }
+async function sendGroupSignal(g, peerId, kind, payload = {}) {
+  const {error} = await client.from('call_signals').insert({room_id:g.roomId,call_id:g.id,sender_id:g.localId,recipient_id:peerId,kind,payload});
+  if (error) throw error;
+}
+async function broadcastGroup(g, kind, payload = {}) {
+  await Promise.all(g.members.filter(m => m.id !== g.localId).map(m => sendGroupSignal(g, m.id, kind, payload)));
+}
+function setGroupMinimized(value) {
+  $('#group-call-dialog').classList.toggle('minimized', value);
+  $('#group-call-toggle').textContent = value ? 'Развернуть' : 'Свернуть';
+  $('#group-call-toggle').setAttribute('aria-expanded', String(!value));
+}
+function showGroupCall(g, incoming) {
+  $('#group-call-name').textContent = g.roomName;
+  $('#group-call-status').textContent = incoming ? (g.video ? 'Входящий групповой видеозвонок' : 'Входящий групповой аудиозвонок') : 'Подключение...';
+  $('#group-call-accept').classList.toggle('hidden', !incoming);
+  $('#group-call-mute').classList.toggle('hidden', incoming);
+  $('#group-call-mute').textContent = '🎙'; $('#group-call-mute').title = 'Выключить микрофон';
+  $('#group-call-leave').textContent = incoming ? 'Отклонить' : 'Покинуть';
+  $('#group-local-tile').classList.add('hidden'); $('#group-remote-media').replaceChildren();
+  setGroupMinimized(false); if (!$('#group-call-dialog').open) $('#group-call-dialog').show();
+}
+function updateGroupStatus(g) {
+  if (groupCall !== g || !g.joined) return;
+  const count = 1 + [...g.peers.values()].filter(peer => peer.pc.connectionState === 'connected').length;
+  $('#group-call-status').textContent = count > 1 ? `Участников в звонке: ${count}` : 'Ожидаем участников...';
+}
+function startGroupTimer(g) {
+  g.timer = setTimeout(() => { if (groupCall === g) { notify('Нет ответа на групповой звонок.'); finishGroupCall(true); } }, 60000);
+}
+async function prepareGroupMedia(g) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true,video:g.video});
+  if (groupCall !== g) { stream.getTracks().forEach(t => t.stop()); return false; }
+  g.stream = stream; g.iceServers = await getIceServers();
+  if (groupCall !== g) { stream.getTracks().forEach(t => t.stop()); return false; }
+  g.joined = true; $('#group-call-accept').classList.add('hidden'); $('#group-call-mute').classList.remove('hidden');
+  $('#group-call-leave').textContent = 'Покинуть';
+  if (g.video) { $('#group-local-video').srcObject = stream; $('#group-local-tile').classList.remove('hidden'); }
+  updateGroupStatus(g); return true;
+}
+async function beginGroupCall(video) {
+  if (call || groupCall) return notify('Сначала завершите текущий звонок.');
+  const room = activeRoom;
+  if (!room || room.type !== 'group') return;
+  if (room.room_members.length < 2 || room.room_members.length > MAX_GROUP_CALL_MEMBERS) return notify('Групповой звонок доступен в группах от 2 до 4 участников.');
+  const g = createGroupState(room, crypto.randomUUID(), video, user.id, false); groupCall = g;
+  showGroupCall(g, false); startGroupTimer(g);
+  try {
+    if (!await prepareGroupMedia(g)) return;
+    await broadcastGroup(g, 'group_invite', {video});
+    if (groupCall === g && !g.seenJoined) startRinging('outgoing');
+  } catch (error) { if (groupCall === g) { if (error.code === '23514' || error.code === '42501') notify('Для групповых звонков выполните upgrade_group_calls.sql в Supabase.'); else fail(error); finishGroupCall(true); } }
+}
+function makeGroupPeer(g, peerId) {
+  let peer = g.peers.get(peerId); if (peer) return peer;
+  if (!g.joined || !g.stream || groupCall !== g) return null;
+  const pc = new RTCPeerConnection({iceServers:g.iceServers});
+  peer = {pc, offered:false, pending:g.pendingIce.get(peerId) || []}; g.pendingIce.delete(peerId);
+  g.peers.set(peerId, peer); g.stream.getTracks().forEach(track => pc.addTrack(track, g.stream));
+  pc.onicecandidate = event => { if (event.candidate && groupCall === g) sendGroupSignal(g,peerId,'group_ice',event.candidate.toJSON()).catch(fail); };
+  pc.ontrack = event => {
+    if (groupCall !== g || !event.streams[0]) return;
+    let tile = document.getElementById(`group-peer-${peerId}`);
+    if (!tile) {
+      tile = document.createElement('div'); tile.id = `group-peer-${peerId}`; tile.className = 'group-media-tile';
+      const media = document.createElement(g.video ? 'video' : 'audio'); media.autoplay = true; media.playsInline = true; tile.appendChild(media);
+      const name = document.createElement('small'); name.textContent = groupName(g, peerId); tile.appendChild(name); $('#group-remote-media').appendChild(tile);
+    }
+    tile.querySelector('video,audio').srcObject = event.streams[0];
+  };
+  pc.onconnectionstatechange = () => {
+    if (groupCall !== g) return;
+    if (pc.connectionState === 'connected') { stopRinging(); clearTimeout(g.timer); updateGroupStatus(g); }
+    if (pc.connectionState === 'failed') { notify(`Не удалось соединиться: ${groupName(g,peerId)}. Возможно, нужен TURN-сервер.`); removeGroupPeer(g,peerId); }
+  };
+  updateGroupStatus(g); return peer;
+}
+function removeGroupPeer(g, peerId) {
+  const peer = g.peers.get(peerId);
+  if (peer) { peer.pc.onconnectionstatechange = null; peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.close(); g.peers.delete(peerId); }
+  g.pendingIce.delete(peerId); document.getElementById(`group-peer-${peerId}`)?.remove(); updateGroupStatus(g);
+}
+async function applyGroupIce(peer) {
+  if (!peer.pc.remoteDescription) return;
+  while (peer.pending.length) await peer.pc.addIceCandidate(peer.pending.shift());
+}
+async function maybeOfferGroupPeer(g, peerId) {
+  if (groupCall !== g || !g.joined || g.localId >= peerId) return;
+  const peer = makeGroupPeer(g,peerId); if (!peer || peer.offered) return;
+  peer.offered = true;
+  const offer = await peer.pc.createOffer(); await peer.pc.setLocalDescription(offer);
+  if (groupCall === g && g.peers.get(peerId) === peer) await sendGroupSignal(g,peerId,'group_offer',peer.pc.localDescription.toJSON());
+}
+async function handleGroupSignal(signal) {
+  if (signal.kind === 'group_invite') {
+    if (call || groupCall) {
+      const busy = {roomId:signal.room_id,id:signal.call_id,localId:user.id};
+      await sendGroupSignal(busy,signal.sender_id,'group_decline'); return;
+    }
+    const room = rooms.find(r => r.id === signal.room_id && r.type === 'group' && r.room_members.some(m => m.user_id === signal.sender_id));
+    if (!room || room.room_members.length < 2 || room.room_members.length > MAX_GROUP_CALL_MEMBERS) return;
+    const g = createGroupState(room,signal.call_id,signal.payload.video === true,signal.sender_id,true); groupCall = g;
+    showGroupCall(g,true); startRinging('incoming'); startGroupTimer(g); return;
+  }
+  const g = groupCall;
+  if (!g || g.id !== signal.call_id || g.roomId !== signal.room_id || !g.members.some(m => m.id === signal.sender_id) || signal.sender_id === g.localId) return;
+  const peerId = signal.sender_id;
+  if (signal.kind === 'group_decline') {
+    g.declined.add(peerId);
+    if (g.initiator === g.localId && !g.peers.size && g.declined.size >= g.members.length - 1) { notify('Участники отклонили звонок или заняты.'); finishGroupCall(false); }
+    return;
+  }
+  if (signal.kind === 'group_leave') {
+    if (!g.joined && peerId === g.initiator) { notify('Групповой звонок завершён.'); finishGroupCall(false); }
+    else removeGroupPeer(g,peerId);
+    return;
+  }
+  if (!g.joined) return;
+  if (signal.kind === 'group_join') {
+    g.seenJoined = true; stopRinging(); clearTimeout(g.timer);
+    await sendGroupSignal(g,peerId,'group_presence'); await maybeOfferGroupPeer(g,peerId); return;
+  }
+  if (signal.kind === 'group_presence') { g.seenJoined = true; stopRinging(); clearTimeout(g.timer); await maybeOfferGroupPeer(g,peerId); return; }
+  if (signal.kind === 'group_ice') {
+    const peer = g.peers.get(peerId);
+    if (peer) { if (peer.pending.length < 100) peer.pending.push(signal.payload); await applyGroupIce(peer); }
+    else { const list = g.pendingIce.get(peerId) || []; if (list.length < 100) list.push(signal.payload); g.pendingIce.set(peerId,list); }
+    return;
+  }
+  if (signal.kind === 'group_offer') {
+    if (peerId >= g.localId) return;
+    const peer = makeGroupPeer(g,peerId); if (!peer || peer.pc.signalingState !== 'stable') return;
+    await peer.pc.setRemoteDescription(signal.payload); await applyGroupIce(peer);
+    const answer = await peer.pc.createAnswer(); await peer.pc.setLocalDescription(answer);
+    if (groupCall === g && g.peers.get(peerId) === peer) await sendGroupSignal(g,peerId,'group_answer',peer.pc.localDescription.toJSON());
+  }
+  if (signal.kind === 'group_answer') {
+    const peer = g.peers.get(peerId); if (!peer || peer.pc.signalingState !== 'have-local-offer') return;
+    await peer.pc.setRemoteDescription(signal.payload); await applyGroupIce(peer);
+  }
+}
+async function acceptGroupCall() {
+  const g = groupCall; if (!g || !g.incoming || g.joined || g.accepting) return;
+  g.accepting = true; stopRinging(); clearTimeout(g.timer); $('#group-call-accept').disabled = true;
+  try { if (await prepareGroupMedia(g)) await broadcastGroup(g,'group_join'); }
+  catch (error) { if (groupCall === g) { fail(error); finishGroupCall(true); } }
+  finally { $('#group-call-accept').disabled = false; g.accepting = false; }
+}
+function finishGroupCall(tellPeers) {
+  const g = groupCall; if (!g) return;
+  stopRinging(); clearTimeout(g.timer);
+  if (tellPeers && user) {
+    if (!g.joined && g.incoming) sendGroupSignal(g,g.initiator,'group_decline').catch(console.error);
+    else broadcastGroup(g,'group_leave').catch(console.error);
+  }
+  groupCall = null;
+  for (const peer of g.peers.values()) { peer.pc.onconnectionstatechange = null; peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.close(); }
+  g.stream?.getTracks().forEach(track => track.stop());
+  $('#group-local-video').srcObject = null; $('#group-remote-media').replaceChildren();
+  if ($('#group-call-dialog').open) $('#group-call-dialog').close();
+}
+$('#group-call-accept').addEventListener('click', acceptGroupCall);
+$('#group-call-leave').addEventListener('click', () => finishGroupCall(true));
+$('#group-call-toggle').addEventListener('click', () => setGroupMinimized(!$('#group-call-dialog').classList.contains('minimized')));
+$('#group-call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishGroupCall(true); });
+$('#group-call-mute').addEventListener('click', () => {
+  const track = groupCall?.stream?.getAudioTracks()[0]; if (!track) return;
+  track.enabled = !track.enabled; $('#group-call-mute').textContent = track.enabled ? '🎙' : '🔇';
+  $('#group-call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон';
+  $('#group-call-mute').setAttribute('aria-label', $('#group-call-mute').title);
+});
 init();
