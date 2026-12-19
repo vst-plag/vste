@@ -489,7 +489,7 @@ async function getIceServers() {
   }
 }
 // Рингтоны синтезируются локально, без загрузки файлов и передачи в микрофон.
-let soundContext = null, ringTimer = null, ringMode = null;
+let soundContext = null, ringTimer = null, ringMode = null, ringGeneration = 0;
 const ringNodes = new Set();
 function ensureSoundContext() {
   if (soundContext) return soundContext;
@@ -500,14 +500,15 @@ function ensureSoundContext() {
 }
 function unlockCallSound() {
   const context = ensureSoundContext();
-  if (context && context.state === 'suspended') context.resume().then(() => { if (ringMode) playRingPattern(ringMode); }).catch(() => {});
+  const generation = ringGeneration;
+  if (context && context.state === 'suspended') context.resume().then(() => { if (ringMode && generation === ringGeneration) playRingPattern(ringMode); }).catch(() => {});
 }
 // Браузеры часто разрешают звук только после действия пользователя на странице.
 document.addEventListener('pointerdown', unlockCallSound, {passive:true});
 document.addEventListener('keydown', unlockCallSound);
 function playRingPattern(mode) {
   const context = soundContext;
-  if (!context || context.state !== 'running' || !ringMode) return;
+  if (!context || context.state !== 'running' || ringMode !== mode) return;
   const notes = mode === 'incoming' ? [[523.25, 0, .18], [659.25, .22, .24], [523.25, .55, .18], [659.25, .77, .24]] : [[440, 0, .40]];
   for (const [frequency, delay, duration] of notes) {
     const start = context.currentTime + delay, end = start + duration;
@@ -517,21 +518,29 @@ function playRingPattern(mode) {
     gain.gain.setValueAtTime(.12, end - .04); gain.gain.linearRampToValueAtTime(.0001, end);
     oscillator.connect(gain); gain.connect(context.destination);
     const node = {oscillator, gain}; ringNodes.add(node);
-    oscillator.onended = () => { ringNodes.delete(node); oscillator.disconnect(); gain.disconnect(); };
+    oscillator.onended = () => { ringNodes.delete(node); try { oscillator.disconnect(); } catch (_) {} try { gain.disconnect(); } catch (_) {} };
     oscillator.start(start); oscillator.stop(end);
   }
 }
 function stopRinging() {
-  ringMode = null; clearInterval(ringTimer); ringTimer = null;
-  for (const node of ringNodes) { try { node.oscillator.stop(); } catch (_) {} }
+  // Сразу отключаем даже ноты, запланированные на будущее, не дожидаясь onended.
+  ringGeneration++; ringMode = null; clearInterval(ringTimer); ringTimer = null;
+  const now = soundContext?.currentTime || 0;
+  for (const node of ringNodes) {
+    try { node.gain.gain.cancelScheduledValues(now); node.gain.gain.setValueAtTime(0, now); } catch (_) {}
+    try { node.oscillator.disconnect(); } catch (_) {}
+    try { node.gain.disconnect(); } catch (_) {}
+    try { node.oscillator.stop(); } catch (_) {}
+  }
   ringNodes.clear();
 }
 function startRinging(mode) {
   stopRinging(); ringMode = mode;
   const context = ensureSoundContext(); if (!context) return;
+  const generation = ringGeneration;
   if (context.state === 'suspended') context.resume().catch(() => {});
   playRingPattern(mode);
-  ringTimer = setInterval(() => playRingPattern(mode), mode === 'incoming' ? 1500 : 1200);
+  ringTimer = setInterval(() => { if (generation === ringGeneration) playRingPattern(mode); }, mode === 'incoming' ? 1500 : 1200);
 }
 
 let callChannel = null, call = null, signalQueue = Promise.resolve(), pendingIce = new Map();
@@ -574,7 +583,7 @@ async function setupPeer(video) {
   const pc = new RTCPeerConnection({iceServers}); current.pc = pc;
   stream.getTracks().forEach(track => pc.addTrack(track, stream));
   $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video);
-  pc.ontrack = event => { const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
+  pc.ontrack = event => { if (call !== current || !event.streams[0]) return; stopRinging(); const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
   pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
   pc.onconnectionstatechange = () => {
     if (call !== current) return;
@@ -727,6 +736,7 @@ function makeGroupPeer(g, peerId) {
   pc.onicecandidate = event => { if (event.candidate && groupCall === g) sendGroupSignal(g,peerId,'group_ice',event.candidate.toJSON()).catch(fail); };
   pc.ontrack = event => {
     if (groupCall !== g || !event.streams[0]) return;
+    stopRinging();
     let tile = document.getElementById(`group-peer-${peerId}`);
     if (!tile) {
       tile = document.createElement('div'); tile.id = `group-peer-${peerId}`; tile.className = 'group-media-tile';
