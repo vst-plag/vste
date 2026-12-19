@@ -221,12 +221,44 @@ async function searchProfiles(query) {
   await Promise.all(result.map(resolveAvatar)); return result;
 }
 let avatarFile = null, avatarPreviewUrl = null, removeAvatar = false;
-function clearAvatarPreview() { if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl); avatarPreviewUrl = null; avatarFile = null; removeAvatar = false; }
+let cropImage = null, cropX = 0, cropY = 0, cropPointer = null, cropGeneration = 0, cropLoading = false;
+function clearAvatarPreview() {
+  cropGeneration++; if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
+  avatarPreviewUrl = null; avatarFile = null; cropImage = null; cropX = 0; cropY = 0; cropPointer = null; cropLoading = false; removeAvatar = false;
+  $('#avatar-editor').classList.add('hidden'); $('#avatar-zoom').value = '1';
+}
+function cropGeometry(size) {
+  const zoom = Number($('#avatar-zoom').value);
+  const scale = Math.max(size / cropImage.naturalWidth, size / cropImage.naturalHeight) * zoom;
+  const width = cropImage.naturalWidth * scale, height = cropImage.naturalHeight * scale;
+  const multiplier = size / 320;
+  return { width, height, x:(size - width) / 2 + cropX * multiplier, y:(size - height) / 2 + cropY * multiplier };
+}
+function drawAvatarCrop() {
+  if (!cropImage) return;
+  const canvas = $('#avatar-crop'), ctx = canvas.getContext('2d');
+  const zoom = Number($('#avatar-zoom').value);
+  const scale = Math.max(320 / cropImage.naturalWidth, 320 / cropImage.naturalHeight) * zoom;
+  const maxX = Math.max(0, (cropImage.naturalWidth * scale - 320) / 2);
+  const maxY = Math.max(0, (cropImage.naturalHeight * scale - 320) / 2);
+  cropX = Math.max(-maxX, Math.min(maxX, cropX)); cropY = Math.max(-maxY, Math.min(maxY, cropY));
+  const g = cropGeometry(320); ctx.clearRect(0, 0, 320, 320); ctx.drawImage(cropImage, g.x, g.y, g.width, g.height);
+  updateProfilePreview();
+}
+async function croppedAvatarBlob() {
+  if (!cropImage) throw new Error('Не удалось обработать фотографию. Выберите её ещё раз.');
+  const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512;
+  const g = cropGeometry(512); canvas.getContext('2d').drawImage(cropImage, g.x, g.y, g.width, g.height);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob) throw new Error('Не удалось сохранить фотографию. Попробуйте другой файл.');
+  if (blob.size > 3 * 1024 * 1024) throw new Error('Обработанное фото слишком большое. Выберите другое.');
+  return blob;
+}
 function updateProfilePreview() {
   const name = $('#profile-nickname').value.trim() || 'Ваш никнейм';
   const handle = $('#profile-username').value.trim().toLowerCase();
   $('#preview-name').textContent = name; $('#preview-username').textContent = usernameLabel(handle);
-  const preview = avatarPreviewUrl || (!removeAvatar ? profile?.avatar_url : null);
+  const preview = cropImage ? $('#avatar-crop').toDataURL('image/png') : (!removeAvatar ? profile?.avatar_url : null);
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
   $('#preview-avatar').style.background = validColor($('#avatar-color').value);
 }
@@ -244,13 +276,44 @@ $('#avatar-file').addEventListener('change', e => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
   if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)) return notify('Выберите изображение JPG, PNG, WebP или GIF.');
   if (file.size > 3 * 1024 * 1024) return notify('Размер фото не должен превышать 3 МБ.');
-  if (avatarPreviewUrl) URL.revokeObjectURL(avatarPreviewUrl);
-  avatarFile = file; avatarPreviewUrl = URL.createObjectURL(file); removeAvatar = false; updateProfilePreview();
+  clearAvatarPreview(); const generation = cropGeneration; cropLoading = true;
+  const url = URL.createObjectURL(file); avatarPreviewUrl = url;
+  const image = new Image();
+  image.onload = () => {
+    if (generation !== cropGeneration) return;
+    cropLoading = false; cropImage = image; avatarFile = file; removeAvatar = false;
+    $('#avatar-editor').classList.remove('hidden'); drawAvatarCrop();
+  };
+  image.onerror = () => { if (generation !== cropGeneration) return; clearAvatarPreview(); updateProfilePreview(); notify('Не удалось открыть изображение. Выберите другой файл.'); };
+  image.src = url;
 });
 $('#remove-avatar').addEventListener('click', () => { clearAvatarPreview(); removeAvatar = true; updateProfilePreview(); });
+$('#avatar-zoom').addEventListener('input', drawAvatarCrop);
+$('#avatar-crop').addEventListener('pointerdown', e => {
+  if (!cropImage || cropPointer) return; e.preventDefault();
+  cropPointer = {id:e.pointerId,x:e.clientX,y:e.clientY}; e.currentTarget.setPointerCapture(e.pointerId);
+});
+$('#avatar-crop').addEventListener('pointermove', e => {
+  if (!cropPointer || cropPointer.id !== e.pointerId) return;
+  const scale = 320 / e.currentTarget.getBoundingClientRect().width;
+  cropX += (e.clientX - cropPointer.x) * scale; cropY += (e.clientY - cropPointer.y) * scale;
+  cropPointer.x = e.clientX; cropPointer.y = e.clientY; drawAvatarCrop();
+});
+function releaseCropPointer(e) { if (cropPointer?.id === e.pointerId) cropPointer = null; }
+$('#avatar-crop').addEventListener('pointerup', releaseCropPointer);
+$('#avatar-crop').addEventListener('pointercancel', releaseCropPointer);
+$('#avatar-crop').addEventListener('lostpointercapture', releaseCropPointer);
+$('#avatar-crop').addEventListener('keydown', e => {
+  if (!cropImage || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) return;
+  e.preventDefault(); const amount = e.shiftKey ? 20 : 5;
+  if (e.key === 'ArrowLeft') cropX -= amount; if (e.key === 'ArrowRight') cropX += amount;
+  if (e.key === 'ArrowUp') cropY -= amount; if (e.key === 'ArrowDown') cropY += amount;
+  drawAvatarCrop();
+});
 ['#profile-nickname','#profile-username','#avatar-color'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
 $('#profile-form').addEventListener('submit', async e => {
-  e.preventDefault(); const button = e.submitter; const nickname = $('#profile-nickname').value.trim();
+  e.preventDefault(); if (cropLoading) return notify('Подождите, пока загрузится фотография.');
+  const button = e.submitter; const nickname = $('#profile-nickname').value.trim();
   const username = $('#profile-username').value.trim().toLowerCase();
   if (nickname.length < 2) return notify('Никнейм должен содержать не менее 2 символов.');
   if (!/^[a-z0-9_]{3,24}$/.test(username)) return notify('Имя пользователя: 3–24 латинские буквы, цифры или _.');
@@ -261,7 +324,8 @@ $('#profile-form').addEventListener('submit', async e => {
     let avatar_path = removeAvatar ? null : previousPath;
     if (avatarFile) {
       uploadedPath = `${user.id}/${crypto.randomUUID()}`;
-      const {error} = await client.storage.from('profile-avatars').upload(uploadedPath, avatarFile, {contentType:avatarFile.type});
+      const blob = await croppedAvatarBlob();
+      const {error} = await client.storage.from('profile-avatars').upload(uploadedPath, blob, {contentType:'image/png'});
       if (error) { uploadedPath = null; throw error; }
       avatar_path = uploadedPath;
     }
