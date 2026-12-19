@@ -616,7 +616,7 @@ async function setupPeer(video) {
   };
   return pc;
 }
-function startCallTimer(current) { clearTimeout(current.timer); current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true); } }, 60000); }
+function startCallTimer(current) { clearTimeout(current.timer); current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true, 'timeout'); } }, 60000); }
 async function beginCall(video) {
   if (call || groupCall) return notify('Сначала завершите текущий звонок.');
   const room = activeRoom, other = room?.room_members.find(m => m.user_id !== user.id);
@@ -646,8 +646,12 @@ async function handleSignal(signal) {
   }
   if (signal.kind === 'offer') {
     if (call || groupCall) {
+      // Повторная доставка того же offer не должна отклонять текущий звонок.
+      if (call && call.id === signal.call_id && call.peerId === signal.sender_id && call.roomId === signal.room_id) return;
       // Не прерываем существующий звонок, но сообщаем второму абоненту, что занято.
-      await client.from('call_signals').insert({room_id:signal.room_id,call_id:signal.call_id,sender_id:user.id,recipient_id:signal.sender_id,kind:'decline',payload:{}}); return;
+      const {error} = await client.from('call_signals').insert({room_id:signal.room_id,call_id:signal.call_id,sender_id:user.id,recipient_id:signal.sender_id,kind:'decline',payload:{reason:'busy'}});
+      if (error) throw error;
+      return;
     }
     const room = rooms.find(r => r.id === signal.room_id && r.type === 'direct' && r.room_members.some(m => m.user_id === signal.sender_id));
     if (!room) return;
@@ -657,7 +661,10 @@ async function handleSignal(signal) {
   if (!call || call.id !== signal.call_id || call.peerId !== signal.sender_id || call.roomId !== signal.room_id) return;
   if (signal.kind === 'ice') { if (call.ice.length < 100) call.ice.push(signal.payload); await applyIce(); }
   if (signal.kind === 'answer' && call.pc) { const current = call; current.answered = true; stopRinging(); await current.pc.setRemoteDescription(signal.payload); await applyIce(current); if (call !== current) return; $('#call-status').textContent = 'Соединение...'; syncSidebarCall(); }
-  if (signal.kind === 'hangup' || signal.kind === 'decline') { notify(signal.kind === 'decline' ? 'Звонок отклонён или абонент занят.' : 'Звонок завершён.'); finishCall(false); }
+  if (signal.kind === 'hangup' || signal.kind === 'decline') {
+    const reasons = {busy:'Собеседник сейчас занят другим звонком.', declined:'Собеседник отклонил звонок.', timeout:'Собеседник не ответил.', failed:'Собеседнику не удалось принять звонок.'};
+    notify(signal.kind === 'decline' ? (reasons[signal.payload?.reason] || 'Звонок отклонён или абонент занят.') : 'Звонок завершён.'); finishCall(false);
+  }
 }
 async function acceptCall() {
   if (!call?.offer || call.accepting) return;
@@ -668,13 +675,13 @@ async function acceptCall() {
     await pc.setRemoteDescription(current.offer); if (call !== current) return; await applyIce();
     if (call !== current) return; const answer = await pc.createAnswer(); if (call !== current) return; await pc.setLocalDescription(answer);
     if (call === current) await sendSignal('answer', pc.localDescription.toJSON());
-  } catch (error) { if (call === current) { fail(error); finishCall(true); } }
+  } catch (error) { if (call === current) { fail(error); finishCall(true, 'failed'); } }
 }
-function finishCall(tellPeer) {
+function finishCall(tellPeer, reason = 'declined') {
   stopRinging();
   if (!call) return;
   const old = call;
-  if (tellPeer && user) sendSignal(old.offer && !old.pc ? 'decline' : 'hangup').catch(console.error);
+  if (tellPeer && user) sendSignal(old.offer && !old.pc ? 'decline' : 'hangup', {reason}).catch(console.error);
   call = null; clearTimeout(old.timer); old.pc?.close(); old.stream?.getTracks().forEach(track => track.stop());
   $('#local-video').srcObject = null; $('#remote-video').srcObject = null; $('#remote-audio').srcObject = null;
   $('#call-videos').classList.add('hidden'); if ($('#call-dialog').open) $('#call-dialog').close(); syncCallDock(); syncSidebarCall();
@@ -828,6 +835,7 @@ async function maybeOfferGroupPeer(g, peerId) {
 async function handleGroupSignal(signal) {
   if (signal.kind === 'group_invite') {
     if (call || groupCall) {
+      if (groupCall && groupCall.id === signal.call_id && groupCall.roomId === signal.room_id && groupCall.initiator === signal.sender_id) return;
       const busy = {roomId:signal.room_id,id:signal.call_id,localId:user.id};
       await sendGroupSignal(busy,signal.sender_id,'group_decline'); return;
     }
