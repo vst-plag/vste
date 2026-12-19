@@ -9,7 +9,7 @@ const formatTime = (date) => {
   const d = new Date(date), now = new Date();
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
-let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0;
+let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
 function fail(error) { console.error(error); notify(error?.message || 'Что-то пошло не так. Попробуйте ещё раз.'); }
 function setBusy(button, busy) { button.disabled = busy; }
@@ -38,10 +38,13 @@ async function startSession(currentUser) {
   if (error) throw error;
   profile = data; $('#profile-name').textContent = profile.nickname; $('#profile-avatar').textContent = initial(profile.nickname);
   showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
+  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) loadRooms().catch(console.error); }, 20000);
 }
 function resetSession() {
   finishCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
+  clearInterval(roomRefreshInterval);
+  if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
@@ -53,7 +56,7 @@ function subscribe() {
       scheduleRefresh();
       if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail);
     })
-    .on('postgres_changes', {event:'INSERT', schema:'public', table:'room_members'}, () => scheduleRefresh())
+    .on('postgres_changes', {event:'*', schema:'public', table:'room_members'}, () => scheduleRefresh())
     .subscribe(status => {
       if (status === 'SUBSCRIBED') { scheduleRefresh(); if (activeRoom) loadMessages(activeRoom.id).catch(fail); }
       $('#connection-label').textContent = status === 'SUBSCRIBED' ? 'Подключено' : status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' ? 'Нет подключения' : 'Подключение...';
@@ -64,7 +67,7 @@ function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeo
 async function loadRooms() {
   if (!user) return;
   const uid = user.id, version = ++loadVersion;
-  const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,profiles(id,nickname))').order('created_at', {ascending:false});
+  const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname))').order('created_at', {ascending:false});
   if (error) throw error;
   const ids = data.map(r => r.id);
   // Последние сообщения загружаются отдельно: RLS ограничивает выборку доступными комнатами.
@@ -76,7 +79,15 @@ async function loadRooms() {
   if (!user || user.id !== uid || version !== loadVersion) return;
   rooms = data.map((r, i) => ({...r, last:latest[i], displayName:r.type === 'direct' ? (r.room_members.find(m => m.user_id !== uid)?.profiles?.nickname || 'Личный чат') : r.name}));
   rooms.sort((a,b) => new Date(b.last?.created_at || b.created_at) - new Date(a.last?.created_at || a.created_at));
-  if (activeRoom) { activeRoom = rooms.find(r => r.id === activeRoom.id) || null; if (activeRoom) updateChatHeader(); }
+  if (activeRoom) {
+    const refreshed = rooms.find(r => r.id === activeRoom.id);
+    if (refreshed) { activeRoom = refreshed; updateChatHeader(); if ($('#members-dialog').open) renderMembers(); }
+    else {
+      activeRoom = null; $('#messages').innerHTML = ''; $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); $('#app').classList.remove('chat-open');
+      if ($('#members-dialog').open) $('#members-dialog').close(); if ($('#invite-dialog').open) $('#invite-dialog').close();
+      notify('Доступ к чату больше недоступен.');
+    }
+  }
   renderRooms();
 }
 function renderRooms() {
@@ -93,7 +104,9 @@ function updateChatHeader() {
   $('#chat-subtitle').textContent = `${kind} · участников: ${count}`;
   $('#chat-avatar').textContent = activeRoom.type === 'channel' ? '♬' : initial(activeRoom.displayName);
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
-  const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id;
+  const myRole = activeRoom.room_members.find(m => m.user_id === user.id)?.role;
+  const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
+  $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel');
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
   $('#audio-call').classList.toggle('hidden', activeRoom.type !== 'direct'); $('#video-call').classList.toggle('hidden', activeRoom.type !== 'direct');
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
@@ -168,6 +181,47 @@ $('#message-form').addEventListener('submit', async e => {
 });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
 
+
+// Участники и права администраторов; все проверки повторяются в базе.
+function renderMembers() {
+  const room = activeRoom;
+  if (!room || room.type !== 'channel') return;
+  const owner = room.created_by === user.id;
+  const admin = room.room_members.find(m => m.user_id === user.id)?.role === 'admin';
+  const members = [...room.room_members].sort((a, b) => {
+    const rank = m => m.user_id === room.created_by ? 0 : m.role === 'admin' ? 1 : 2;
+    return rank(a) - rank(b) || (a.profiles?.nickname || '').localeCompare(b.profiles?.nickname || '', 'ru');
+  });
+  $('#members-list').innerHTML = members.map(m => {
+    const name = escapeHTML(m.profiles?.nickname || 'Пользователь');
+    const isOwner = m.user_id === room.created_by, isAdmin = m.role === 'admin';
+    const role = isOwner ? 'Создатель' : isAdmin ? 'Администратор' : 'Участник';
+    const roleButton = owner && !isOwner ? `<button class="member-action" data-action="role" data-id="${m.user_id}" data-admin="${isAdmin}">${isAdmin ? 'Снять админа' : 'Сделать админом'}</button>` : '';
+    const removeButton = !isOwner && m.user_id !== user.id && (owner || (admin && !isAdmin)) ? `<button class="member-action danger" data-action="remove" data-id="${m.user_id}">Удалить</button>` : '';
+    return `<div class="member-row"><span class="avatar">${escapeHTML(initial(m.profiles?.nickname))}</span><div class="member-info"><strong>${name}</strong><small>${role}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
+  }).join('');
+}
+$('#view-members').addEventListener('click', () => { if (!activeRoom || activeRoom.type !== 'channel') return; renderMembers(); $('#members-dialog').showModal(); });
+$('#close-members').addEventListener('click', () => $('#members-dialog').close());
+$('#members-list').addEventListener('click', async e => {
+  const button = e.target.closest('[data-action]'), roomId = activeRoom?.id;
+  if (!button || !roomId) return;
+  const member = activeRoom.room_members.find(m => m.user_id === button.dataset.id); if (!member) return;
+  const name = member.profiles?.nickname || 'пользователя';
+  const remove = button.dataset.action === 'remove';
+  if (remove && !window.confirm(`Удалить ${name} из канала?`)) return;
+  setBusy(button, true);
+  try {
+    const result = remove
+      ? await client.rpc('remove_channel_member', {p_room_id:roomId, p_user_id:member.user_id})
+      : await client.rpc('set_channel_admin', {p_room_id:roomId, p_user_id:member.user_id, p_is_admin:button.dataset.admin !== 'true'});
+    if (result.error) throw result.error;
+    await loadRooms();
+    if (activeRoom?.id === roomId && $('#members-dialog').open) renderMembers();
+    notify(remove ? 'Участник удалён из канала.' : 'Права участника изменены.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && user) loadRooms().catch(console.error); });
 
 // Приглашение доступно только создателю канала; те же права проверяет RPC.
 let inviteRoomId = null, inviteSelection = [], inviteSearchTimer;
