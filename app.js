@@ -110,10 +110,21 @@ async function loadRooms() {
   }
   renderRooms();
 }
+function renderRailChannels() {
+  const channels = rooms.filter(room => room.type === 'channel');
+  const container = $('#rail-channels');
+  container.classList.toggle('hidden', channels.length === 0);
+  container.innerHTML = channels.length ? `<div class="rail-divider" aria-hidden="true"></div><div class="rail-channel-label">КАНАЛЫ</div>${channels.map(room => {
+    const active = activeRoom?.id === room.id;
+    const name = escapeHTML(room.displayName);
+    return `<button type="button" class="rail-nav-button rail-channel ${active ? 'active' : ''}" data-rail-room-id="${escapeHTML(room.id)}" title="${name}" aria-label="Канал: ${name}" aria-current="${active ? 'true' : 'false'}"><span>${escapeHTML(initial(room.displayName))}</span></button>`;
+  }).join('')}` : '';
+}
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
   const list = rooms.filter(r => (filter === 'all' || r.type === filter) && (r.displayName.toLocaleLowerCase().includes(query) || (r.type === 'direct' && r.room_members.some(m => m.user_id !== user.id && m.profiles?.username?.includes(query.replace(/^@/, ''))))));
   $('#room-count').textContent = rooms.length; $('#list-count').textContent = list.length;
+  renderRailChannels();
   $('#room-list').innerHTML = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${validColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
 }
 function updateChatHeader() {
@@ -199,7 +210,14 @@ function setRoomFilter(value) {
   renderRooms();
 }
 $('#filters').addEventListener('click', e => { const button = e.target.closest('[data-filter]'); if (button) setRoomFilter(button.dataset.filter); });
-$('.rail').addEventListener('click', e => { const button = e.target.closest('[data-rail-filter]'); if (button) setRoomFilter(button.dataset.railFilter); });
+$('.rail').addEventListener('click', e => {
+  const channelButton = e.target.closest('[data-rail-room-id]');
+  if (channelButton) {
+    $('#search').value = ''; setRoomFilter('channel'); openRoom(channelButton.dataset.railRoomId).catch(fail); return;
+  }
+  const filterButton = e.target.closest('[data-rail-filter]');
+  if (filterButton) setRoomFilter(filterButton.dataset.railFilter);
+});
 $('#search').addEventListener('input', renderRooms);
 $('#back').addEventListener('click', () => $('#app').classList.remove('chat-open'));
 $('#message-form').addEventListener('submit', async e => {
