@@ -133,7 +133,9 @@ function updateChatHeader() {
   const count = activeRoom.room_members.length;
   const kind = {direct:'Личный чат',group:'Группа',channel:'Канал'}[activeRoom.type];
   const other = activeRoom.type === 'direct' ? activeRoom.room_members.find(m => m.user_id !== user.id)?.profiles : null;
-  $('#chat-subtitle').textContent = other?.username ? `@${other.username} · ${kind}` : `${kind} · участников: ${count}`;
+  $('#chat-subtitle').textContent = activeRoom.type === 'direct'
+    ? (other?.username ? `@${other.username} · ${kind}` : kind)
+    : `${kind} · участников: ${count}`;
   $('#chat-avatar').innerHTML = activeRoom.type === 'channel' ? '♬' : avatarContents(other, activeRoom.displayName);
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
   $('#chat-avatar').style.background = other ? validColor(other.avatar_color) : '';
