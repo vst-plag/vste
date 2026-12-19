@@ -458,6 +458,52 @@ async function getIceServers() {
     return ICE_SERVERS;
   }
 }
+// Рингтоны синтезируются локально, без загрузки файлов и передачи в микрофон.
+let soundContext = null, ringTimer = null, ringMode = null;
+const ringNodes = new Set();
+function ensureSoundContext() {
+  if (soundContext) return soundContext;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return null;
+  try { soundContext = new AudioContextClass(); return soundContext; }
+  catch (error) { console.warn('Звук звонка недоступен:', error); return null; }
+}
+function unlockCallSound() {
+  const context = ensureSoundContext();
+  if (context && context.state === 'suspended') context.resume().then(() => { if (ringMode) playRingPattern(ringMode); }).catch(() => {});
+}
+// Браузеры часто разрешают звук только после действия пользователя на странице.
+document.addEventListener('pointerdown', unlockCallSound, {passive:true});
+document.addEventListener('keydown', unlockCallSound);
+function playRingPattern(mode) {
+  const context = soundContext;
+  if (!context || context.state !== 'running' || !ringMode) return;
+  const notes = mode === 'incoming' ? [[523.25, 0, .18], [659.25, .22, .24], [523.25, .55, .18], [659.25, .77, .24]] : [[440, 0, .40]];
+  for (const [frequency, delay, duration] of notes) {
+    const start = context.currentTime + delay, end = start + duration;
+    const oscillator = context.createOscillator(), gain = context.createGain();
+    oscillator.type = 'sine'; oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, start); gain.gain.linearRampToValueAtTime(.12, start + .025);
+    gain.gain.setValueAtTime(.12, end - .04); gain.gain.linearRampToValueAtTime(.0001, end);
+    oscillator.connect(gain); gain.connect(context.destination);
+    const node = {oscillator, gain}; ringNodes.add(node);
+    oscillator.onended = () => { ringNodes.delete(node); oscillator.disconnect(); gain.disconnect(); };
+    oscillator.start(start); oscillator.stop(end);
+  }
+}
+function stopRinging() {
+  ringMode = null; clearInterval(ringTimer); ringTimer = null;
+  for (const node of ringNodes) { try { node.oscillator.stop(); } catch (_) {} }
+  ringNodes.clear();
+}
+function startRinging(mode) {
+  stopRinging(); ringMode = mode;
+  const context = ensureSoundContext(); if (!context) return;
+  if (context.state === 'suspended') context.resume().catch(() => {});
+  playRingPattern(mode);
+  ringTimer = setInterval(() => playRingPattern(mode), mode === 'incoming' ? 2500 : 3000);
+}
+
 let callChannel = null, call = null, signalQueue = Promise.resolve(), pendingIce = new Map();
 function subscribeCalls() {
   if (callChannel) client.removeChannel(callChannel);
@@ -501,7 +547,7 @@ async function setupPeer(video) {
   pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
   pc.onconnectionstatechange = () => {
     if (call !== current) return;
-    if (pc.connectionState === 'connected') { clearTimeout(current.timer); $('#call-status').textContent = 'На связи'; }
+    if (pc.connectionState === 'connected') { stopRinging(); clearTimeout(current.timer); $('#call-status').textContent = 'На связи'; }
     if (pc.connectionState === 'failed') { notify('Не удалось соединиться. Возможно, требуется TURN-сервер.'); finishCall(true); }
     if (pc.connectionState === 'disconnected') $('#call-status').textContent = 'Связь прервалась, переподключение...';
   };
@@ -517,7 +563,10 @@ async function beginCall(video) {
   try {
     const pc = await setupPeer(video); if (!pc || call !== current) return;
     const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-    if (call === current) await sendSignal('offer', {sdp:pc.localDescription.toJSON(),video});
+    if (call === current) {
+      await sendSignal('offer', {sdp:pc.localDescription.toJSON(),video});
+      if (call === current && !current.answered) startRinging('outgoing');
+    }
   } catch (error) { fail(error); finishCall(true); }
 }
 async function applyIce() {
@@ -539,16 +588,16 @@ async function handleSignal(signal) {
     const room = rooms.find(r => r.id === signal.room_id && r.type === 'direct' && r.room_members.some(m => m.user_id === signal.sender_id));
     if (!room) return;
     call = {id:signal.call_id,roomId:signal.room_id,peerId:signal.sender_id,video:signal.payload.video === true,offer:signal.payload.sdp,ice:pendingIce.get(signal.call_id) || [],stream:null,pc:null};
-    pendingIce.delete(signal.call_id); showCall(room.displayName, call.video ? 'Входящий видеозвонок' : 'Входящий аудиозвонок', true); startCallTimer(call); return;
+    pendingIce.delete(signal.call_id); showCall(room.displayName, call.video ? 'Входящий видеозвонок' : 'Входящий аудиозвонок', true); startRinging('incoming'); startCallTimer(call); return;
   }
   if (!call || call.id !== signal.call_id || call.peerId !== signal.sender_id || call.roomId !== signal.room_id) return;
   if (signal.kind === 'ice') { if (call.ice.length < 100) call.ice.push(signal.payload); await applyIce(); }
-  if (signal.kind === 'answer' && call.pc) { await call.pc.setRemoteDescription(signal.payload); await applyIce(); $('#call-status').textContent = 'Соединение...'; }
+  if (signal.kind === 'answer' && call.pc) { call.answered = true; stopRinging(); await call.pc.setRemoteDescription(signal.payload); await applyIce(); $('#call-status').textContent = 'Соединение...'; }
   if (signal.kind === 'hangup' || signal.kind === 'decline') { notify(signal.kind === 'decline' ? 'Звонок отклонён или абонент занят.' : 'Звонок завершён.'); finishCall(false); }
 }
 async function acceptCall() {
   if (!call?.offer) return;
-  const current = call;
+  const current = call; stopRinging();
   $('#call-accept').classList.add('hidden'); $('#call-mute').classList.remove('hidden'); $('#call-hangup').textContent = 'Завершить'; $('#call-status').textContent = 'Соединение...';
   try {
     const pc = await setupPeer(current.video); if (!pc || call !== current) return;
@@ -558,6 +607,7 @@ async function acceptCall() {
   } catch (error) { fail(error); finishCall(true); }
 }
 function finishCall(tellPeer) {
+  stopRinging();
   if (!call) return;
   const old = call;
   if (tellPeer && user) sendSignal(old.offer && !old.pc ? 'decline' : 'hangup').catch(console.error);
