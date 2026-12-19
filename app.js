@@ -260,14 +260,14 @@ function updateProfilePreview() {
   $('#preview-name').textContent = name; $('#preview-username').textContent = usernameLabel(handle);
   const preview = cropImage ? $('#avatar-crop').toDataURL('image/png') : (!removeAvatar ? profile?.avatar_url : null);
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
-  $('#preview-avatar').style.background = validColor($('#avatar-color').value);
+  $('#preview-avatar').style.background = validColor(profile.avatar_color);
 }
 $('#profile-button').addEventListener('click', async () => {
   if (!profile) return;
   await resolveAvatar(profile);
   clearAvatarPreview(); $('#avatar-file').value = '';
   $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
-  $('#avatar-color').value = validColor(profile.avatar_color); $('#accent-color').value = validColor(profile.accent_color);
+  $('#accent-color').value = validColor(profile.accent_color);
   updateProfilePreview(); $('#profile-dialog').showModal();
 });
 $('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
@@ -310,7 +310,7 @@ $('#avatar-crop').addEventListener('keydown', e => {
   if (e.key === 'ArrowUp') cropY -= amount; if (e.key === 'ArrowDown') cropY += amount;
   drawAvatarCrop();
 });
-['#profile-nickname','#profile-username','#avatar-color'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
+['#profile-nickname','#profile-username'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
 $('#profile-form').addEventListener('submit', async e => {
   e.preventDefault(); if (cropLoading) return notify('Подождите, пока загрузится фотография.');
   const button = e.submitter; const nickname = $('#profile-nickname').value.trim();
@@ -329,7 +329,7 @@ $('#profile-form').addEventListener('submit', async e => {
       if (error) { uploadedPath = null; throw error; }
       avatar_path = uploadedPath;
     }
-    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, avatar_color:validColor($('#avatar-color').value), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, avatar_color:validColor(profile.avatar_color), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
     if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
     saved = true; profile = data; await resolveAvatar(profile); applyProfile(); $('#profile-dialog').close();
     if (previousPath && previousPath !== avatar_path) { avatarCache.delete(previousPath); await client.storage.from('profile-avatars').remove([previousPath]); }
