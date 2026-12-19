@@ -146,3 +146,13 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 #group-call-dialog.docked .group-media-tile video{object-fit:cover}
 .call-video-tile video#local-video,.group-media-tile video#group-local-video{transform:scaleX(-1)}
 @media(max-width:700px){#call-dialog.docked[open],#group-call-dialog.docked[open]{padding:8px 10px}#call-dialog .call-actions .icon-button,#group-call-dialog .call-actions .icon-button{width:36px;height:36px}#call-dialog .call-actions .end-call,#group-call-dialog .call-actions .end-call,#call-dialog .call-actions .primary,#group-call-dialog .call-actions .primary{min-height:36px}.group-media-tile .group-avatar{width:48px;height:48px}}
+
+/* Сообщества: серверы слева, текстовые каналы внутри. */
+.community-panel{display:flex;flex-direction:column;min-height:0;flex:1;padding:0 9px}
+.community-header{height:61px;min-height:61px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid #44303b;padding:0 8px}
+.community-header strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:15px;color:#f4e8ee}
+.community-header button{border:0;background:transparent;color:#d0b3c2;font-size:23px}
+.community-label{padding:25px 8px 10px;color:#ad98a4;letter-spacing:.8px;font-size:10px;font-weight:800}
+.community-channel-list{overflow:auto;display:flex;flex-direction:column;gap:3px}
+.community-channel{width:100%;border:0;text-align:left;border-radius:7px;padding:9px;background:transparent;color:#c4aeb9;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.community-channel span{font-size:18px;color:#9d8290;margin-right:6px}.community-channel:hover,.community-channel.active{background:#3b2431;color:#fff}

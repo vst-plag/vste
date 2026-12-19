@@ -27,6 +27,7 @@ const formatTime = (date) => {
   const d = new Date(date), now = new Date();
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
+let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
 function fail(error) { console.error(error); notify(error?.message || 'Что-то пошло не так. Попробуйте ещё раз.'); }
@@ -66,7 +67,7 @@ function resetSession() {
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
-  avatarCache.clear(); clearAvatarPreview();
+  avatarCache.clear(); clearAvatarPreview(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -90,6 +91,9 @@ async function loadRooms() {
   const uid = user.id, version = ++loadVersion;
   const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname,username,avatar_color,avatar_path))').order('created_at', {ascending:false});
   if (error) throw error;
+  const communityResult = await client.rpc('list_my_communities');
+  if (communityResult.error && !['PGRST202','42883'].includes(communityResult.error.code)) throw communityResult.error;
+  const loadedCommunities = communityResult.error ? [] : (communityResult.data || []);
   await Promise.all(data.flatMap(r => r.room_members.map(m => resolveAvatar(m.profiles))));
   const ids = data.map(r => r.id);
   // Последние сообщения загружаются отдельно: RLS ограничивает выборку доступными комнатами.
@@ -99,6 +103,8 @@ async function loadRooms() {
     return result.data;
   }));
   if (!user || user.id !== uid || version !== loadVersion) return;
+  communities = loadedCommunities; communityAvailable = !communityResult.error;
+  if (selectedCommunityId && !communities.some(c => c.id === selectedCommunityId)) selectedCommunityId = null;
   rooms = data.map((r, i) => ({...r, last:latest[i], displayName:r.type === 'direct' ? (r.room_members.find(m => m.user_id !== uid)?.profiles?.nickname || 'Личный чат') : r.name}));
   rooms.sort((a,b) => new Date(b.last?.created_at || b.created_at) - new Date(a.last?.created_at || a.created_at));
   if (activeRoom) {
@@ -113,7 +119,10 @@ async function loadRooms() {
   renderRooms();
 }
 function renderRailChannels() {
-  const channels = rooms.filter(room => room.type === 'channel');
+  const linked = new Set(communities.flatMap(c => c.channels));
+  const channels = rooms.filter(room => room.type === 'channel' && !linked.has(room.id));
+  const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
+  servers.innerHTML = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}"><span>${escapeHTML(initial(c.name))}</span></button>`).join('');
   const container = $('#rail-channels');
   container.classList.toggle('hidden', channels.length === 0);
   container.innerHTML = channels.map(room => {
@@ -127,6 +136,15 @@ function renderRooms() {
   const list = rooms.filter(r => r.type !== 'channel' && (filter === 'all' || r.type === filter) && (r.displayName.toLocaleLowerCase().includes(query) || (r.type === 'direct' && r.room_members.some(m => m.user_id !== user.id && m.profiles?.username?.includes(query.replace(/^@/, ''))))));
   $('#room-count').textContent = rooms.length; $('#list-count').textContent = list.length;
   renderRailChannels();
+  document.querySelectorAll('[data-rail-filter]').forEach(b => { const active = !selectedCommunityId && b.dataset.railFilter === filter; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
+  const community = communities.find(c => c.id === selectedCommunityId);
+  $('#community-panel').classList.toggle('hidden', !community);
+  for (const selector of ['.sidebar-search', '.sidebar-header', '#filters', '.list-heading', '#room-list']) $(selector).classList.toggle('hidden', !!community);
+  if (community) {
+    $('#community-name').textContent = community.name;
+    $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
+    $('#community-channel-list').innerHTML = community.channels.map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}</button>`).join('');
+  }
   const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
   // Обновляем строки по id, не уничтожая изображения при каждом выборе чата или обновлении сообщений.
   const container = $('#room-list'), template = document.createElement('template');
@@ -170,14 +188,16 @@ function updateChatHeader() {
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
   $('#chat-avatar').style.background = other ? avatarColor(other.avatar_color) : '';
   const myRole = activeRoom.room_members.find(m => m.user_id === user.id)?.role;
-  const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
-  $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel');
+  const community = communities.find(c => c.channels.includes(activeRoom.id));
+  const canWrite = !!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
+  $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel' || !!community);
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
   $('#audio-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type));
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
+  selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
   syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
@@ -244,12 +264,20 @@ function setRoomFilter(value) {
 }
 $('#filters').addEventListener('click', e => { const button = e.target.closest('[data-filter]'); if (button) setRoomFilter(button.dataset.filter); });
 $('.rail').addEventListener('click', e => {
+  const communityButton = e.target.closest('[data-community-id]');
+  if (communityButton) {
+    selectedCommunityId = communityButton.dataset.communityId;
+    const community = communities.find(c => c.id === selectedCommunityId);
+    const roomId = community?.channels.find(id => rooms.some(room => room.id === id));
+    if (roomId) openRoom(roomId).catch(fail); else { renderRooms(); $('#app').classList.remove('chat-open'); syncCallDock(); }
+    return;
+  }
   const channelButton = e.target.closest('[data-rail-room-id]');
   if (channelButton) {
-    $('#search').value = ''; openRoom(channelButton.dataset.railRoomId).catch(fail); return;
+    selectedCommunityId = null; $('#search').value = ''; openRoom(channelButton.dataset.railRoomId).catch(fail); return;
   }
   const filterButton = e.target.closest('[data-rail-filter]');
-  if (filterButton) setRoomFilter(filterButton.dataset.railFilter);
+  if (filterButton) { selectedCommunityId = null; setRoomFilter(filterButton.dataset.railFilter); }
 });
 $('#search').addEventListener('input', renderRooms);
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
@@ -457,6 +485,10 @@ async function findInviteUsers() {
 $('#invite-members').addEventListener('click', () => {
   if (!activeRoom || activeRoom.type !== 'channel' || activeRoom.created_by !== user.id) return;
   inviteRoomId = activeRoom.id; inviteSelection = []; renderInviteSelection();
+  const isCommunity = communities.some(c => c.channels.includes(activeRoom.id));
+  $('#invite-dialog .overline').textContent = isCommunity ? 'УЧАСТНИКИ СООБЩЕСТВА' : 'УЧАСТНИКИ КАНАЛА';
+  $('#invite-dialog .modal-hint').textContent = isCommunity ? 'Участники получат доступ ко всем каналам сообщества. Не более 101 участника.' : 'Выберите зарегистрированных пользователей. В канале может быть до 101 участника, включая создателя.';
+  $('#invite-dialog button[type=submit]').textContent = isCommunity ? 'Добавить в сообщество →' : 'Добавить в канал →';
   $('#invite-search').value = ''; $('#invite-results').innerHTML = ''; $('#invite-dialog').showModal();
 });
 $('#close-invite').addEventListener('click', () => $('#invite-dialog').close());
@@ -472,9 +504,34 @@ $('#invite-form').addEventListener('submit', async e => {
   e.preventDefault(); if (!inviteSelection.length) return notify('Выберите хотя бы одного пользователя.');
   const button = e.submitter, roomId = inviteRoomId; setBusy(button, true);
   try {
-    const {data, error} = await client.rpc('add_channel_members', {p_room_id:roomId, p_members:inviteSelection.map(p => p.id)});
+    const community = communities.find(c => c.channels.includes(roomId));
+    const {data, error} = community
+      ? await client.rpc('add_community_members', {p_community_id:community.id, p_members:inviteSelection.map(p => p.id)})
+      : await client.rpc('add_channel_members', {p_room_id:roomId, p_members:inviteSelection.map(p => p.id)});
     if (error) throw error;
     $('#invite-dialog').close(); await loadRooms(); notify(data ? `Участников добавлено: ${data}` : 'Эти пользователи уже состоят в канале.');
+  } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+
+// Сообщества содержат общие текстовые каналы; старые отдельные каналы сохраняются.
+function openCommunityDialog(mode) {
+  if (!communityAvailable) return notify('Сначала выполните upgrade_communities.sql в Supabase.');
+  communityDialogMode = mode; $('#community-dialog-title').textContent = mode === 'community' ? 'Создать сообщество' : 'Создать канал';
+  $('#community-input').value = ''; $('#community-dialog').showModal(); $('#community-input').focus();
+}
+$('#create-community').addEventListener('click', () => openCommunityDialog('community'));
+$('#community-create-channel').addEventListener('click', () => openCommunityDialog('channel'));
+$('#community-close').addEventListener('click', () => $('#community-dialog').close());
+$('#community-channel-list').addEventListener('click', e => { const button = e.target.closest('[data-room-id]'); if (button) openRoom(button.dataset.roomId).catch(fail); });
+$('#community-form').addEventListener('submit', async e => {
+  e.preventDefault(); const button = e.submitter, name = $('#community-input').value.trim(), mode = communityDialogMode, id = selectedCommunityId;
+  if (!name) return; setBusy(button, true);
+  try {
+    const result = mode === 'community' ? await client.rpc('create_community',{p_name:name}) : await client.rpc('create_community_channel',{p_community_id:id,p_name:name});
+    if (result.error) throw result.error;
+    $('#community-dialog').close(); await loadRooms();
+    if (mode === 'community') { selectedCommunityId = result.data; renderRooms(); }
+    else if (selectedCommunityId === id) await openRoom(result.data);
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
