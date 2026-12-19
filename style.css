@@ -123,3 +123,26 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 .call-video-placeholder .call-visual-avatar{width:58px;height:58px;font-size:22px}
 .call-video-name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 7px;border-radius:5px;background:#100b0dc9;color:white;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:700px){.call-person{min-height:72px}.call-person .call-visual-avatar,.call-video-placeholder .call-visual-avatar{width:46px;height:46px;font-size:19px}.call-video-tile{min-height:72px}}
+
+/* Звонки: плитки участников и центральная панель управления. */
+#call-dialog.docked[open],#group-call-dialog.docked[open]{background:#141014;padding:12px 20px}
+#call-dialog.docked .call-top,#group-call-dialog.docked .call-top{color:#bdaab5}
+#call-dialog.docked .call-panel h2,#group-call-dialog.docked h2{font-size:15px;color:#f5eaf0}
+#call-dialog.docked .call-panel p,#group-call-dialog.docked p{color:#bcabb5}
+#call-dialog .call-person,.group-media-tile,.call-video-tile{background:#30232c;border-radius:12px}
+#call-dialog.docked .call-visual:not(.hidden),#call-dialog.docked .call-videos:not(.hidden),#group-call-dialog.docked .group-call-media{gap:10px}
+#call-dialog .call-person{position:relative}
+#call-dialog .call-person strong,.group-media-tile small{position:absolute;left:9px;bottom:9px;padding:4px 8px;border-radius:5px;background:#150e12c9;color:#f6edf2;font-size:11px}
+#call-dialog .call-actions,#group-call-dialog .call-actions{align-items:center;justify-content:center;gap:10px}
+#call-dialog .call-actions .icon-button,#group-call-dialog .call-actions .icon-button{width:42px;height:42px;border:0;border-radius:50%;background:#42323c;font-size:17px}
+#call-dialog .call-actions .icon-button:hover,#group-call-dialog .call-actions .icon-button:hover{background:#5b4150}
+#call-dialog .call-actions .end-call,#group-call-dialog .call-actions .end-call{min-height:42px;border-radius:22px;padding:10px 18px;background:#b73555;color:#fff;font-size:12px}
+#call-dialog .call-actions .primary,#group-call-dialog .call-actions .primary{min-height:42px;border-radius:22px;padding:10px 18px;font-size:12px}
+.group-media-tile{min-height:100px;display:flex;align-items:center;justify-content:center}
+.group-media-tile .group-avatar{width:68px;height:68px}
+.group-media-tile video{width:100%;height:100%;object-fit:cover}
+.group-media-tile video.hidden,.group-avatar.hidden{display:none!important}
+#group-call-dialog.docked .group-media-tile{align-items:center}
+#group-call-dialog.docked .group-media-tile video{object-fit:cover}
+.call-video-tile video#local-video,.group-media-tile video#group-local-video{transform:scaleX(-1)}
+@media(max-width:700px){#call-dialog.docked[open],#group-call-dialog.docked[open]{padding:8px 10px}#call-dialog .call-actions .icon-button,#group-call-dialog .call-actions .icon-button{width:36px;height:36px}#call-dialog .call-actions .end-call,#group-call-dialog .call-actions .end-call,#call-dialog .call-actions .primary,#group-call-dialog .call-actions .primary{min-height:36px}.group-media-tile .group-avatar{width:48px;height:48px}}

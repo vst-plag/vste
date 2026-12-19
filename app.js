@@ -549,7 +549,11 @@ function subscribeCalls() {
   if (callChannel) client.removeChannel(callChannel);
   callChannel = client.channel('call-signals-' + user.id)
     .on('postgres_changes', {event:'INSERT',schema:'public',table:'call_signals',filter:`recipient_id=eq.${user.id}`}, ({new: signal}) => {
-      signalQueue = signalQueue.then(() => handleSignal(signal)).catch(error => { fail(error); if (signal.kind.startsWith('group_')) finishGroupCall(true); else finishCall(true); });
+      signalQueue = signalQueue.then(() => handleSignal(signal)).catch(error => {
+        fail(error);
+        if (signal.kind.startsWith('group_')) { if (groupCall?.id === signal.call_id) finishGroupCall(true); }
+        else if (call?.id === signal.call_id) finishCall(true);
+      });
     }).subscribe();
 }
 async function sendSignal(kind, payload = {}) {
@@ -576,6 +580,7 @@ function showCall(name, status, incoming = false) {
   $('#remote-video').classList.add('hidden'); $('#remote-video-placeholder').classList.remove('hidden');
   $('#call-videos').classList.add('hidden'); $('#call-visual').classList.remove('hidden');
   $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
+  $('#call-mute').textContent = '🎙'; $('#call-mute').title = 'Выключить микрофон'; $('#call-mute').setAttribute('aria-label', 'Выключить микрофон');
   $('#call-hangup').textContent = incoming ? 'Отклонить' : 'Завершить';
   if (!$('#call-dialog').open) {
     setCallMinimized(false);
@@ -611,7 +616,7 @@ async function setupPeer(video) {
   };
   return pc;
 }
-function startCallTimer(current) { current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true); } }, 60000); }
+function startCallTimer(current) { clearTimeout(current.timer); current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true); } }, 60000); }
 async function beginCall(video) {
   if (call || groupCall) return notify('Сначала завершите текущий звонок.');
   const room = activeRoom, other = room?.room_members.find(m => m.user_id !== user.id);
@@ -625,11 +630,11 @@ async function beginCall(video) {
       await sendSignal('offer', {sdp:pc.localDescription.toJSON(),video});
       if (call === current && !current.answered) startRinging('outgoing');
     }
-  } catch (error) { fail(error); finishCall(true); }
+  } catch (error) { if (call === current) { fail(error); finishCall(true); } }
 }
-async function applyIce() {
-  if (!call?.pc?.remoteDescription) return;
-  while (call.ice.length) await call.pc.addIceCandidate(call.ice.shift());
+async function applyIce(current = call) {
+  if (call !== current || !current?.pc?.remoteDescription) return;
+  while (call === current && current.ice.length) await current.pc.addIceCandidate(current.ice.shift());
 }
 async function handleSignal(signal) {
   if (!user || signal.recipient_id !== user.id || Date.now() - new Date(signal.created_at).getTime() > 120000) return;
@@ -651,19 +656,19 @@ async function handleSignal(signal) {
   }
   if (!call || call.id !== signal.call_id || call.peerId !== signal.sender_id || call.roomId !== signal.room_id) return;
   if (signal.kind === 'ice') { if (call.ice.length < 100) call.ice.push(signal.payload); await applyIce(); }
-  if (signal.kind === 'answer' && call.pc) { call.answered = true; stopRinging(); await call.pc.setRemoteDescription(signal.payload); await applyIce(); $('#call-status').textContent = 'Соединение...'; syncSidebarCall(); }
+  if (signal.kind === 'answer' && call.pc) { const current = call; current.answered = true; stopRinging(); await current.pc.setRemoteDescription(signal.payload); await applyIce(current); if (call !== current) return; $('#call-status').textContent = 'Соединение...'; syncSidebarCall(); }
   if (signal.kind === 'hangup' || signal.kind === 'decline') { notify(signal.kind === 'decline' ? 'Звонок отклонён или абонент занят.' : 'Звонок завершён.'); finishCall(false); }
 }
 async function acceptCall() {
-  if (!call?.offer) return;
-  const current = call; stopRinging();
+  if (!call?.offer || call.accepting) return;
+  const current = call; current.accepting = true; clearTimeout(current.timer); stopRinging();
   $('#call-accept').classList.add('hidden'); $('#call-mute').classList.remove('hidden'); $('#call-hangup').textContent = 'Завершить'; $('#call-status').textContent = 'Соединение...'; syncSidebarCall();
   try {
     const pc = await setupPeer(current.video); if (!pc || call !== current) return;
-    await pc.setRemoteDescription(current.offer); await applyIce();
-    const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
+    await pc.setRemoteDescription(current.offer); if (call !== current) return; await applyIce();
+    if (call !== current) return; const answer = await pc.createAnswer(); if (call !== current) return; await pc.setLocalDescription(answer);
     if (call === current) await sendSignal('answer', pc.localDescription.toJSON());
-  } catch (error) { fail(error); finishCall(true); }
+  } catch (error) { if (call === current) { fail(error); finishCall(true); } }
 }
 function finishCall(tellPeer) {
   stopRinging();
@@ -680,7 +685,7 @@ $('#call-toggle').addEventListener('click', () => setCallMinimized(!$('#call-dia
 $('#call-accept').addEventListener('click', acceptCall);
 $('#call-hangup').addEventListener('click', () => finishCall(true));
 $('#call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishCall(true); });
-$('#call-mute').addEventListener('click', () => { const track = call?.stream?.getAudioTracks()[0]; if (!track) return; track.enabled = !track.enabled; $('#call-mute').textContent = track.enabled ? '🎙' : '🔇'; $('#call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон'; syncSidebarCall(); });
+$('#call-mute').addEventListener('click', () => { const track = call?.stream?.getAudioTracks()[0]; if (!track) return; track.enabled = !track.enabled; $('#call-mute').textContent = track.enabled ? '🎙' : '🔇'; $('#call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон'; $('#call-mute').setAttribute('aria-label', $('#call-mute').title); syncSidebarCall(); });
 
 // Располагаем немодальное окно над зарезервированной областью в текущем чате.
 // Само окно не переносится в DOM: это сохраняет аудио/видеопотоки во время навигации.
@@ -704,13 +709,14 @@ function syncCallDock() {
 window.addEventListener('resize', () => { syncCallDock(); });
 window.addEventListener('scroll', positionDockedCall, {passive:true});
 window.visualViewport?.addEventListener('resize', positionDockedCall);
+if (window.ResizeObserver) new ResizeObserver(positionDockedCall).observe($('#call-stage'));
 
 // Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
 let groupCall = null;
 const MAX_GROUP_CALL_MEMBERS = 4;
 function createGroupState(room, id, video, initiator, incoming) {
   return {id, roomId:room.id, roomName:room.displayName, video, initiator, incoming, localId:user.id,
-    members:room.room_members.map(m => ({id:m.user_id, name:m.profiles?.nickname || 'Участник'})),
+    members:room.room_members.map(m => ({id:m.user_id, name:m.profiles?.nickname || 'Участник', profile:m.profiles})),
     joined:false, stream:null, iceServers:null, peers:new Map(), pendingIce:new Map(), declined:new Set(), timer:null};
 }
 function groupName(g, id) { return g.members.find(m => m.id === id)?.name || 'Участник'; }
@@ -753,7 +759,11 @@ async function prepareGroupMedia(g) {
   if (groupCall !== g) { stream.getTracks().forEach(t => t.stop()); return false; }
   g.joined = true; $('#group-call-accept').classList.add('hidden'); $('#group-call-mute').classList.remove('hidden');
   $('#group-call-leave').textContent = 'Покинуть';
-  if (g.video) { $('#group-local-video').srcObject = stream; $('#group-local-tile').classList.remove('hidden'); }
+  $('#group-local-avatar').innerHTML = avatarContents(profile, profile?.nickname || 'Вы');
+  $('#group-local-avatar').style.background = validColor(profile?.avatar_color);
+  $('#group-local-avatar').classList.toggle('hidden', g.video); $('#group-local-video').classList.toggle('hidden', !g.video);
+  if (g.video) $('#group-local-video').srcObject = stream;
+  $('#group-local-tile').classList.remove('hidden');
   updateGroupStatus(g); return true;
 }
 async function beginGroupCall(video) {
@@ -783,6 +793,11 @@ function makeGroupPeer(g, peerId) {
     if (!tile) {
       tile = document.createElement('div'); tile.id = `group-peer-${peerId}`; tile.className = 'group-media-tile';
       const media = document.createElement(g.video ? 'video' : 'audio'); media.autoplay = true; media.playsInline = true; tile.appendChild(media);
+      if (!g.video) {
+        const member = g.members.find(m => m.id === peerId), avatar = document.createElement('span');
+        avatar.className = 'call-visual-avatar group-avatar'; avatar.innerHTML = avatarContents(member?.profile, groupName(g, peerId));
+        avatar.style.background = validColor(member?.profile?.avatar_color); tile.appendChild(avatar);
+      }
       const name = document.createElement('small'); name.textContent = groupName(g, peerId); tile.appendChild(name); $('#group-remote-media').appendChild(tile);
     }
     tile.querySelector('video,audio').srcObject = event.streams[0];
