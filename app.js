@@ -119,22 +119,13 @@ async function loadRooms() {
   renderRooms();
 }
 function renderRailChannels() {
-  const linked = new Set(communities.flatMap(c => c.channels));
-  const channels = rooms.filter(room => room.type === 'channel' && !linked.has(room.id));
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
   servers.innerHTML = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}"><span>${escapeHTML(initial(c.name))}</span></button>`).join('');
-  const container = $('#rail-channels');
-  container.classList.toggle('hidden', channels.length === 0);
-  container.innerHTML = channels.map(room => {
-    const active = activeRoom?.id === room.id;
-    const name = escapeHTML(room.displayName);
-    return `<button type="button" class="rail-nav-button rail-channel ${active ? 'active' : ''}" data-rail-room-id="${escapeHTML(room.id)}" title="${name}" aria-label="Канал: ${name}" aria-current="${active ? 'true' : 'false'}"><span>${escapeHTML(initial(room.displayName))}</span></button>`;
-  }).join('');
 }
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
   const list = rooms.filter(r => r.type !== 'channel' && (filter === 'all' || r.type === filter) && (r.displayName.toLocaleLowerCase().includes(query) || (r.type === 'direct' && r.room_members.some(m => m.user_id !== user.id && m.profiles?.username?.includes(query.replace(/^@/, ''))))));
-  $('#room-count').textContent = rooms.length; $('#list-count').textContent = list.length;
+  $('#room-count').textContent = rooms.filter(r => r.type !== 'channel').length; $('#list-count').textContent = list.length;
   renderRailChannels();
   document.querySelectorAll('[data-rail-filter]').forEach(b => { const active = !selectedCommunityId && b.dataset.railFilter === filter; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
   const community = communities.find(c => c.id === selectedCommunityId);
@@ -271,10 +262,6 @@ $('.rail').addEventListener('click', e => {
     const roomId = community?.channels.find(id => rooms.some(room => room.id === id));
     if (roomId) openRoom(roomId).catch(fail); else { renderRooms(); $('#app').classList.remove('chat-open'); syncCallDock(); }
     return;
-  }
-  const channelButton = e.target.closest('[data-rail-room-id]');
-  if (channelButton) {
-    selectedCommunityId = null; $('#search').value = ''; openRoom(channelButton.dataset.railRoomId).catch(fail); return;
   }
   const filterButton = e.target.closest('[data-rail-filter]');
   if (filterButton) { selectedCommunityId = null; setRoomFilter(filterButton.dataset.railFilter); }
@@ -513,7 +500,7 @@ $('#invite-form').addEventListener('submit', async e => {
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
-// Сообщества содержат общие текстовые каналы; старые отдельные каналы сохраняются.
+// В сообществах доступны общие текстовые каналы.
 function openCommunityDialog(mode) {
   if (!communityAvailable) return notify('Сначала выполните upgrade_communities.sql в Supabase.');
   communityDialogMode = mode; $('#community-dialog-title').textContent = mode === 'community' ? 'Создать сообщество' : 'Создать канал';
