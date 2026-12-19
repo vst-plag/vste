@@ -1,6 +1,6 @@
 // Вставьте URL проекта и публичный anon (или publishable) ключ из Supabase.
-const SUPABASE_URL = 'https://YOUR_PROJECT.supabase.co';
-const SUPABASE_ANON_KEY = 'YOUR_SUPABASE_ANON_KEY';
+const SUPABASE_URL = 'https://klvnmrslzxjikoistbio.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_BGvxljROPAMOQhYg6UJc5Q_bKKjc1g8';
 
 const $ = (selector) => document.querySelector(selector);
 const escapeHTML = (value = '') => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
