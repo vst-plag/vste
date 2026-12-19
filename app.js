@@ -8,6 +8,8 @@ const initial = (name) => (name || '?').trim().charAt(0).toUpperCase();
 const validColor = (value) => /^#[0-9a-f]{6}$/i.test(value || '') ? value : '#7775f8';
 // Прежний стандартный фиолетовый отображаем как новый базовый малиновый.
 const themeColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#ad0754' : validColor(value);
+// Не меняем сохранённые пользователем цвета, но старый цвет по умолчанию заменяем бордовым.
+const avatarColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#59233c' : validColor(value);
 const usernameLabel = (value) => value ? '@' + value : 'Имя пользователя не задано';
 const avatarCache = new Map();
 async function resolveAvatar(person) {
@@ -125,7 +127,34 @@ function renderRooms() {
   const list = rooms.filter(r => r.type !== 'channel' && (filter === 'all' || r.type === filter) && (r.displayName.toLocaleLowerCase().includes(query) || (r.type === 'direct' && r.room_members.some(m => m.user_id !== user.id && m.profiles?.username?.includes(query.replace(/^@/, ''))))));
   $('#room-count').textContent = rooms.length; $('#list-count').textContent = list.length;
   renderRailChannels();
-  $('#room-list').innerHTML = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${validColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
+  const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
+  // Обновляем строки по id, не уничтожая изображения при каждом выборе чата или обновлении сообщений.
+  const container = $('#room-list'), template = document.createElement('template');
+  template.innerHTML = markup;
+  const existing = new Map([...container.querySelectorAll(':scope > .room-row')].map(row => [row.dataset.id, row]));
+  const wanted = new Set(); let position = container.firstElementChild;
+  for (const fresh of [...template.content.children]) {
+    let node = fresh;
+    if (fresh.classList.contains('room-row')) {
+      wanted.add(fresh.dataset.id);
+      const previous = existing.get(fresh.dataset.id);
+      if (previous) {
+        previous.className = fresh.className;
+        const oldAvatar = previous.querySelector('.avatar'), newAvatar = fresh.querySelector('.avatar');
+        if (oldAvatar.outerHTML !== newAvatar.outerHTML) oldAvatar.replaceWith(newAvatar);
+        const oldCopy = previous.querySelector('.room-copy'), newCopy = fresh.querySelector('.room-copy');
+        if (oldCopy.innerHTML !== newCopy.innerHTML) oldCopy.innerHTML = newCopy.innerHTML;
+        node = previous;
+      }
+    }
+    if (node !== position) container.insertBefore(node, position);
+    position = node.nextElementSibling;
+  }
+  for (const row of [...container.children]) {
+    if (!row.classList.contains('room-row') || !wanted.has(row.dataset.id)) {
+      if (list.length || row !== container.firstElementChild) row.remove();
+    }
+  }
 }
 function updateChatHeader() {
   if (!activeRoom) return;
@@ -136,9 +165,10 @@ function updateChatHeader() {
   $('#chat-subtitle').textContent = activeRoom.type === 'direct'
     ? (other?.username ? `@${other.username} · ${kind}` : kind)
     : `${kind} · участников: ${count}`;
-  $('#chat-avatar').innerHTML = activeRoom.type === 'channel' ? '♬' : avatarContents(other, activeRoom.displayName);
+  const avatarMarkup = activeRoom.type === 'channel' ? '♬' : avatarContents(other, activeRoom.displayName);
+  if ($('#chat-avatar').innerHTML !== avatarMarkup) $('#chat-avatar').innerHTML = avatarMarkup;
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
-  $('#chat-avatar').style.background = other ? validColor(other.avatar_color) : '';
+  $('#chat-avatar').style.background = other ? avatarColor(other.avatar_color) : '';
   const myRole = activeRoom.room_members.find(m => m.user_id === user.id)?.role;
   const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel');
@@ -170,7 +200,7 @@ async function findUsers() {
   const data = await searchProfiles(query);
   if ($('#user-search').value.trim() !== query) return;
   const available = data.filter(p => !selectedUsers.some(s => s.id === p.id));
-  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${validColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены</div>';
+  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${avatarColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены</div>';
 }
 function renderSelected() { $('#selected-users').innerHTML = selectedUsers.map(p => `<button type="button" class="selected-chip" data-id="${p.id}">${escapeHTML(p.nickname)} ×</button>`).join(''); }
 function openDialog() { selectedUsers = []; renderSelected(); $('#room-form').reset(); $('#user-results').innerHTML = ''; updateRoomType(); $('#room-dialog').showModal(); }
@@ -236,7 +266,7 @@ document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.ke
 function applyProfile() {
   $('#profile-name').textContent = profile.nickname;
   $('#profile-avatar').innerHTML = avatarContents(profile, profile.nickname);
-  $('#profile-avatar').style.background = validColor(profile.avatar_color);
+  $('#profile-avatar').style.background = avatarColor(profile.avatar_color);
   document.documentElement.style.setProperty('--accent', themeColor(profile.accent_color));
 }
 async function searchProfiles(query) {
@@ -291,7 +321,7 @@ function updateProfilePreview() {
   $('#preview-name').textContent = name; $('#preview-username').textContent = usernameLabel(handle);
   const preview = cropImage ? $('#avatar-crop').toDataURL('image/png') : (!removeAvatar ? profile?.avatar_url : null);
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
-  $('#preview-avatar').style.background = validColor(profile.avatar_color);
+  $('#preview-avatar').style.background = avatarColor(profile.avatar_color);
 }
 $('#profile-button').addEventListener('click', async () => {
   if (!profile) return;
@@ -384,7 +414,7 @@ function renderMembers() {
     const role = isOwner ? 'Создатель' : isAdmin ? 'Администратор' : 'Участник';
     const roleButton = owner && !isOwner ? `<button class="member-action" data-action="role" data-id="${m.user_id}" data-admin="${isAdmin}">${isAdmin ? 'Снять админа' : 'Сделать админом'}</button>` : '';
     const removeButton = !isOwner && m.user_id !== user.id && (owner || (admin && !isAdmin)) ? `<button class="member-action danger" data-action="remove" data-id="${m.user_id}">Удалить</button>` : '';
-    return `<div class="member-row"><span class="avatar" style="background:${validColor(m.profiles?.avatar_color)}">${avatarContents(m.profiles, m.profiles?.nickname)}</span><div class="member-info"><strong>${name}</strong><small>${role}${m.profiles?.username ? ' · @' + escapeHTML(m.profiles.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
+    return `<div class="member-row"><span class="avatar" style="background:${avatarColor(m.profiles?.avatar_color)}">${avatarContents(m.profiles, m.profiles?.nickname)}</span><div class="member-info"><strong>${name}</strong><small>${role}${m.profiles?.username ? ' · @' + escapeHTML(m.profiles.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
   }).join('');
 }
 $('#view-members').addEventListener('click', () => { if (!activeRoom || activeRoom.type !== 'channel') return; renderMembers(); $('#members-dialog').showModal(); });
@@ -422,7 +452,7 @@ async function findInviteUsers() {
   const room = rooms.find(r => r.id === roomId);
   const members = new Set((room?.room_members || []).map(m => m.user_id));
   const available = data.filter(p => !members.has(p.id) && !inviteSelection.some(s => s.id === p.id));
-  $('#invite-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${validColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены или уже добавлены</div>';
+  $('#invite-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${avatarColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены или уже добавлены</div>';
 }
 $('#invite-members').addEventListener('click', () => {
   if (!activeRoom || activeRoom.type !== 'channel' || activeRoom.created_by !== user.id) return;
@@ -574,9 +604,9 @@ function showCall(name, status, incoming = false) {
   $('#call-visual-name').textContent = name; $('#call-video-name').textContent = name;
   $('#call-visual-self-name').textContent = profile?.nickname ? `Вы · ${profile.nickname}` : 'Вы';
   $('#call-visual-self-avatar').innerHTML = avatarContents(profile, profile?.nickname || 'Вы');
-  $('#call-visual-self-avatar').style.background = validColor(profile?.avatar_color);
+  $('#call-visual-self-avatar').style.background = avatarColor(profile?.avatar_color);
   $('#call-visual-avatar').innerHTML = avatarContents(other, name); $('#call-video-avatar').innerHTML = avatarContents(other, name);
-  $('#call-visual-avatar').style.background = validColor(other?.avatar_color); $('#call-video-avatar').style.background = validColor(other?.avatar_color);
+  $('#call-visual-avatar').style.background = avatarColor(other?.avatar_color); $('#call-video-avatar').style.background = avatarColor(other?.avatar_color);
   $('#remote-video').classList.add('hidden'); $('#remote-video-placeholder').classList.remove('hidden');
   $('#call-videos').classList.add('hidden'); $('#call-visual').classList.remove('hidden');
   $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
@@ -767,7 +797,7 @@ async function prepareGroupMedia(g) {
   g.joined = true; $('#group-call-accept').classList.add('hidden'); $('#group-call-mute').classList.remove('hidden');
   $('#group-call-leave').textContent = 'Покинуть';
   $('#group-local-avatar').innerHTML = avatarContents(profile, profile?.nickname || 'Вы');
-  $('#group-local-avatar').style.background = validColor(profile?.avatar_color);
+  $('#group-local-avatar').style.background = avatarColor(profile?.avatar_color);
   $('#group-local-avatar').classList.toggle('hidden', g.video); $('#group-local-video').classList.toggle('hidden', !g.video);
   if (g.video) $('#group-local-video').srcObject = stream;
   $('#group-local-tile').classList.remove('hidden');
@@ -803,7 +833,7 @@ function makeGroupPeer(g, peerId) {
       if (!g.video) {
         const member = g.members.find(m => m.id === peerId), avatar = document.createElement('span');
         avatar.className = 'call-visual-avatar group-avatar'; avatar.innerHTML = avatarContents(member?.profile, groupName(g, peerId));
-        avatar.style.background = validColor(member?.profile?.avatar_color); tile.appendChild(avatar);
+        avatar.style.background = avatarColor(member?.profile?.avatar_color); tile.appendChild(avatar);
       }
       const name = document.createElement('small'); name.textContent = groupName(g, peerId); tile.appendChild(name); $('#group-remote-media').appendChild(tile);
     }
