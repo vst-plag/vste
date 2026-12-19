@@ -501,7 +501,7 @@ function startRinging(mode) {
   const context = ensureSoundContext(); if (!context) return;
   if (context.state === 'suspended') context.resume().catch(() => {});
   playRingPattern(mode);
-  ringTimer = setInterval(() => playRingPattern(mode), mode === 'incoming' ? 1500 : 2000);
+  ringTimer = setInterval(() => playRingPattern(mode), mode === 'incoming' ? 1500 : 1200);
 }
 
 let callChannel = null, call = null, signalQueue = Promise.resolve(), pendingIce = new Map();
