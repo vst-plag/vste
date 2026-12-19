@@ -105,3 +105,21 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 #group-call-dialog.docked .group-media-tile{min-height:0;display:flex;flex-direction:column;justify-content:center;text-align:center}
 #group-call-dialog.docked .group-media-tile video{height:100%;min-height:0;object-fit:contain}
 @media(max-width:700px){.call-stage{height:clamp(170px,36dvh,300px)}#call-dialog.docked[open],#group-call-dialog.docked[open]{padding:9px 12px}.call-visual-avatar{width:54px;height:54px;font-size:22px}}
+
+/* Оба собеседника видны одновременно во время личного звонка. */
+#call-dialog .call-visual:not(.hidden){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%;min-height:0}
+#call-dialog:not(.docked) .call-visual:not(.hidden){display:grid}
+#call-dialog.docked .call-visual:not(.hidden){flex:1;align-items:stretch;justify-content:stretch}
+.call-dialog.minimized .call-visual{display:none!important}
+.call-person{min-width:0;min-height:90px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;border-radius:10px;background:#21171e;color:#f0e5eb;font-size:11px;text-align:center}
+.call-person strong{max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.call-visual-avatar{overflow:hidden;flex-shrink:0}.call-visual-avatar img{width:100%;height:100%;display:block;object-fit:cover}
+#call-dialog .call-videos:not(.hidden){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-items:stretch;background:transparent;overflow:hidden}
+#call-dialog.docked .call-videos:not(.hidden){flex:1;min-height:0}
+.call-video-tile{position:relative;min-width:0;min-height:100px;overflow:hidden;border-radius:9px;background:#21171e}
+#call-dialog .call-video-tile #local-video,#call-dialog .call-video-tile #remote-video,#call-dialog.docked .call-video-tile #local-video,#call-dialog.docked .call-video-tile #remote-video{position:static;display:block;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;border-radius:0;background:#21171e}
+#call-dialog .call-video-tile #remote-video.hidden{display:none}
+.call-video-placeholder{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#b5a4ae;text-align:center;font-size:10px}
+.call-video-placeholder .call-visual-avatar{width:58px;height:58px;font-size:22px}
+.call-video-name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 7px;border-radius:5px;background:#100b0dc9;color:white;font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:700px){.call-person{min-height:72px}.call-person .call-visual-avatar,.call-video-placeholder .call-visual-avatar{width:46px;height:46px;font-size:19px}.call-video-tile{min-height:72px}}

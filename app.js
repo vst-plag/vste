@@ -566,7 +566,15 @@ function setCallMinimized(minimized) {
 }
 function showCall(name, status, incoming = false) {
   $('#call-name').textContent = name; $('#call-status').textContent = status;
-  $('#call-visual-name').textContent = name; $('#call-visual-avatar').textContent = initial(name); $('#call-visual').classList.remove('hidden');
+  const other = rooms.find(room => room.id === call?.roomId)?.room_members.find(member => member.user_id !== user?.id)?.profiles;
+  $('#call-visual-name').textContent = name; $('#call-video-name').textContent = name;
+  $('#call-visual-self-name').textContent = profile?.nickname ? `Вы · ${profile.nickname}` : 'Вы';
+  $('#call-visual-self-avatar').innerHTML = avatarContents(profile, profile?.nickname || 'Вы');
+  $('#call-visual-self-avatar').style.background = validColor(profile?.avatar_color);
+  $('#call-visual-avatar').innerHTML = avatarContents(other, name); $('#call-video-avatar').innerHTML = avatarContents(other, name);
+  $('#call-visual-avatar').style.background = validColor(other?.avatar_color); $('#call-video-avatar').style.background = validColor(other?.avatar_color);
+  $('#remote-video').classList.add('hidden'); $('#remote-video-placeholder').classList.remove('hidden');
+  $('#call-videos').classList.add('hidden'); $('#call-visual').classList.remove('hidden');
   $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
   $('#call-hangup').textContent = incoming ? 'Отклонить' : 'Завершить';
   if (!$('#call-dialog').open) {
@@ -586,7 +594,14 @@ async function setupPeer(video) {
   const pc = new RTCPeerConnection({iceServers}); current.pc = pc;
   stream.getTracks().forEach(track => pc.addTrack(track, stream));
   $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video); $('#call-visual').classList.toggle('hidden', video);
-  pc.ontrack = event => { if (call !== current || !event.streams[0]) return; stopRinging(); const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
+  pc.ontrack = event => {
+    if (call !== current || !event.streams[0]) return;
+    stopRinging(); const remote = event.streams[0];
+    if (video) {
+      $('#remote-video').srcObject = remote;
+      if (event.track?.kind === 'video') { $('#remote-video-placeholder').classList.add('hidden'); $('#remote-video').classList.remove('hidden'); }
+    } else $('#remote-audio').srcObject = remote;
+  };
   pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
   pc.onconnectionstatechange = () => {
     if (call !== current) return;
