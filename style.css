@@ -29,3 +29,11 @@ body{background:#130f13;color:var(--text)}
 .auth-screen{background:radial-gradient(ellipse at 50% 100%,#650035 0,transparent 55%),radial-gradient(ellipse at 80% 10%,#3c0d27 0,transparent 45%),#140e13}.auth-card,dialog{background:#171416;border-color:#41303a}.eyebrow{color:#e37fac}.auth-tabs{border-color:#403039}.auth-tabs button.active{color:#f1a6c9;border-color:var(--accent)}
 label input,label select{background:#211c20;border-color:#40333b}label input:focus,label select:focus{border-color:var(--accent)}.icon-button{background:#251d22;border-color:#47343e;color:#f1dce6}.create-button{background:var(--accent);border:0;color:#fff}.user-option,.profile-preview,.color-settings label,.avatar-editor{background:#241a21;border-color:#47303d}.selected-chip,.member-action,.avatar-upload{background:#381a2b;border-color:#67324c;color:#f2c9dd}.toast{background:#311a28;border-color:#743756;color:#fff}#call-dialog[open]{background:#1d171b;border-color:#543344}.call-toggle{color:#e894ba}#avatar-crop{border-color:var(--accent)}
 @media(max-width:700px){.rail{background:#171116;border-color:#3d2935}}
+/* Общая высота шапки и одна линия для логотипа, заголовка и кнопки. */
+@media(min-width:701px){
+  .rail{padding-top:0}
+  .rail>.brand{height:104px;flex-shrink:0;transform:translateY(10px)}
+  .rail-section{margin-top:35px}
+  .sidebar-header{height:104px;flex-shrink:0;padding:0 23px;align-items:center}
+  .sidebar-header .create-button{transform:translateY(10px)}
+}
