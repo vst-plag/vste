@@ -83,3 +83,25 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 .empty-state{background:radial-gradient(ellipse at 90% 100%,#5d002d 0,transparent 48%),radial-gradient(ellipse at 15% 0,#351020 0,transparent 48%),#171116}.empty-state p{color:#aea2ad}.empty-pill{background:#3b1428;border-color:#652443}.empty-bottom{color:#978590}
 /* Закреплённые в боковой панели каналы пользователя. */
 .rail-channels{display:flex;flex-direction:column;align-items:center;gap:8px;width:100%}.rail-channel{background:#59233c;color:#ffe5f0;font-size:16px;font-weight:800}.rail-channel span{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;line-height:1}.rail-channel:hover,.rail-channel.active{background:var(--accent);color:#fff}
+
+/* Область звонка над перепиской; само окно остаётся немодальным и не прерывает потоки. */
+.call-stage{height:clamp(230px,55dvh,560px);flex:none;min-width:0;background:#100d10;border-bottom:1px solid #3d2a34}
+#call-dialog.docked[open],#group-call-dialog.docked[open]{position:fixed;inset:auto;top:var(--dock-top);left:var(--dock-left);width:var(--dock-width);height:var(--dock-height);max-width:none;max-height:none;z-index:5;margin:0;padding:12px 18px;background:#100d10;border:0;border-bottom:1px solid #3d2a34;border-radius:0;box-shadow:none;overflow:hidden}
+#call-dialog.docked .call-panel{height:100%;display:flex;flex-direction:column;min-height:0}
+#call-dialog.docked .call-top,#group-call-dialog.docked .call-top{flex:none}
+#call-dialog.docked .call-panel h2,#group-call-dialog.docked h2{font-size:13px;margin:5px 0 2px}
+#call-dialog.docked .call-panel p,#group-call-dialog.docked p{font-size:10px;margin:0 0 6px}
+#call-dialog.docked .call-actions,#group-call-dialog.docked .call-actions{flex:none;justify-content:center;margin-top:8px}
+#call-dialog:not(.docked) .call-visual{display:none}
+#call-dialog.docked .call-visual{flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#e7dce2;font-size:12px}
+#call-dialog.docked .call-visual.hidden{display:none}
+.call-visual-avatar{display:grid;place-items:center;width:68px;height:68px;border-radius:50%;background:#59233c;color:#ffe5f0;font-size:27px;font-weight:800}
+#call-dialog.docked .call-videos{position:relative;flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;background:#090809;border-radius:9px;overflow:hidden}
+#call-dialog.docked .call-videos.hidden{display:none}
+#call-dialog.docked #remote-video{display:block;width:auto;height:100%;max-width:100%;max-height:none;object-fit:contain}
+#call-dialog.docked #local-video{position:absolute;right:8px;bottom:8px;width:min(22%,150px);height:auto;max-height:35%;object-fit:cover;border-radius:8px;background:#282027}
+#group-call-dialog.docked[open]{display:flex;flex-direction:column}
+#group-call-dialog.docked .group-call-media{flex:1;min-height:0;grid-auto-rows:minmax(0,1fr);overflow:auto}
+#group-call-dialog.docked .group-media-tile{min-height:0;display:flex;flex-direction:column;justify-content:center;text-align:center}
+#group-call-dialog.docked .group-media-tile video{height:100%;min-height:0;object-fit:contain}
+@media(max-width:700px){.call-stage{height:clamp(170px,36dvh,300px)}#call-dialog.docked[open],#group-call-dialog.docked[open]{padding:9px 12px}.call-visual-avatar{width:54px;height:54px;font-size:22px}}

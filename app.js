@@ -105,7 +105,7 @@ async function loadRooms() {
     else {
       activeRoom = null; $('#messages').innerHTML = ''; $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); $('#app').classList.remove('chat-open');
       if ($('#members-dialog').open) $('#members-dialog').close(); if ($('#invite-dialog').open) $('#invite-dialog').close();
-      notify('Доступ к чату больше недоступен.');
+      syncCallDock(); notify('Доступ к чату больше недоступен.');
     }
   }
   renderRooms();
@@ -149,6 +149,7 @@ function updateChatHeader() {
 async function openRoom(id) {
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
+  syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
   await loadMessages(id);
 }
@@ -221,7 +222,7 @@ $('.rail').addEventListener('click', e => {
   if (filterButton) setRoomFilter(filterButton.dataset.railFilter);
 });
 $('#search').addEventListener('input', renderRooms);
-$('#back').addEventListener('click', () => $('#app').classList.remove('chat-open'));
+$('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
 $('#message-form').addEventListener('submit', async e => {
   e.preventDefault(); const input = $('#message-input'), content = input.value.trim(), roomId = activeRoom?.id; if (!content || !roomId) return;
   const button = e.submitter; setBusy(button, true);
@@ -561,16 +562,18 @@ function setCallMinimized(minimized) {
   $('#call-toggle').textContent = minimized ? 'Развернуть' : 'Свернуть';
   $('#call-toggle').title = minimized ? 'Развернуть окно звонка' : 'Свернуть окно звонка';
   $('#call-toggle').setAttribute('aria-expanded', String(!minimized));
+  syncCallDock();
 }
 function showCall(name, status, incoming = false) {
   $('#call-name').textContent = name; $('#call-status').textContent = status;
+  $('#call-visual-name').textContent = name; $('#call-visual-avatar').textContent = initial(name); $('#call-visual').classList.remove('hidden');
   $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
   $('#call-hangup').textContent = incoming ? 'Отклонить' : 'Завершить';
   if (!$('#call-dialog').open) {
     setCallMinimized(false);
     $('#call-dialog').show();
   }
-  syncSidebarCall();
+  syncCallDock(); syncSidebarCall();
 }
 async function setupPeer(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
@@ -582,7 +585,7 @@ async function setupPeer(video) {
   if (call !== current) { stream.getTracks().forEach(t => t.stop()); return null; }
   const pc = new RTCPeerConnection({iceServers}); current.pc = pc;
   stream.getTracks().forEach(track => pc.addTrack(track, stream));
-  $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video);
+  $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video); $('#call-visual').classList.toggle('hidden', video);
   pc.ontrack = event => { if (call !== current || !event.streams[0]) return; stopRinging(); const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
   pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
   pc.onconnectionstatechange = () => {
@@ -654,7 +657,7 @@ function finishCall(tellPeer) {
   if (tellPeer && user) sendSignal(old.offer && !old.pc ? 'decline' : 'hangup').catch(console.error);
   call = null; clearTimeout(old.timer); old.pc?.close(); old.stream?.getTracks().forEach(track => track.stop());
   $('#local-video').srcObject = null; $('#remote-video').srcObject = null; $('#remote-audio').srcObject = null;
-  $('#call-videos').classList.add('hidden'); if ($('#call-dialog').open) $('#call-dialog').close(); syncSidebarCall();
+  $('#call-videos').classList.add('hidden'); if ($('#call-dialog').open) $('#call-dialog').close(); syncCallDock(); syncSidebarCall();
 }
 $('#audio-call').addEventListener('click', () => activeRoom?.type === 'group' ? beginGroupCall(false) : beginCall(false));
 $('#video-call').addEventListener('click', () => activeRoom?.type === 'group' ? beginGroupCall(true) : beginCall(true));
@@ -663,6 +666,29 @@ $('#call-accept').addEventListener('click', acceptCall);
 $('#call-hangup').addEventListener('click', () => finishCall(true));
 $('#call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishCall(true); });
 $('#call-mute').addEventListener('click', () => { const track = call?.stream?.getAudioTracks()[0]; if (!track) return; track.enabled = !track.enabled; $('#call-mute').textContent = track.enabled ? '🎙' : '🔇'; $('#call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон'; syncSidebarCall(); });
+
+// Располагаем немодальное окно над зарезервированной областью в текущем чате.
+// Само окно не переносится в DOM: это сохраняет аудио/видеопотоки во время навигации.
+function positionDockedCall() {
+  const dialog = document.querySelector('#call-dialog.docked, #group-call-dialog.docked');
+  const stage = $('#call-stage'); if (!dialog || stage.classList.contains('hidden')) return;
+  const rect = stage.getBoundingClientRect();
+  dialog.style.setProperty('--dock-top', `${rect.top}px`); dialog.style.setProperty('--dock-left', `${rect.left}px`);
+  dialog.style.setProperty('--dock-width', `${rect.width}px`); dialog.style.setProperty('--dock-height', `${rect.height}px`);
+}
+function syncCallDock() {
+  const active = groupCall || call;
+  const dialog = groupCall ? $('#group-call-dialog') : (call ? $('#call-dialog') : null);
+  const inChat = active && activeRoom?.id === active.roomId && $('#app').classList.contains('chat-open') && !$('#chat').classList.contains('hidden');
+  const docked = Boolean(inChat && dialog?.open && !dialog.classList.contains('minimized'));
+  $('#call-dialog').classList.toggle('docked', docked && dialog === $('#call-dialog'));
+  $('#group-call-dialog').classList.toggle('docked', docked && dialog === $('#group-call-dialog'));
+  $('#call-stage').classList.toggle('hidden', !docked);
+  if (docked) positionDockedCall();
+}
+window.addEventListener('resize', () => { syncCallDock(); });
+window.addEventListener('scroll', positionDockedCall, {passive:true});
+window.visualViewport?.addEventListener('resize', positionDockedCall);
 
 // Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
 let groupCall = null;
@@ -684,6 +710,7 @@ function setGroupMinimized(value) {
   $('#group-call-dialog').classList.toggle('minimized', value);
   $('#group-call-toggle').textContent = value ? 'Развернуть' : 'Свернуть';
   $('#group-call-toggle').setAttribute('aria-expanded', String(!value));
+  syncCallDock();
 }
 function showGroupCall(g, incoming) {
   $('#group-call-name').textContent = g.roomName;
@@ -693,7 +720,7 @@ function showGroupCall(g, incoming) {
   $('#group-call-mute').textContent = '🎙'; $('#group-call-mute').title = 'Выключить микрофон';
   $('#group-call-leave').textContent = incoming ? 'Отклонить' : 'Покинуть';
   $('#group-local-tile').classList.add('hidden'); $('#group-remote-media').replaceChildren();
-  setGroupMinimized(false); if (!$('#group-call-dialog').open) $('#group-call-dialog').show(); syncSidebarCall();
+  setGroupMinimized(false); if (!$('#group-call-dialog').open) $('#group-call-dialog').show(); syncCallDock(); syncSidebarCall();
 }
 function updateGroupStatus(g) {
   if (groupCall !== g || !g.joined) return;
@@ -834,7 +861,7 @@ function finishGroupCall(tellPeers) {
   for (const peer of g.peers.values()) { peer.pc.onconnectionstatechange = null; peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.close(); }
   g.stream?.getTracks().forEach(track => track.stop());
   $('#group-local-video').srcObject = null; $('#group-remote-media').replaceChildren();
-  if ($('#group-call-dialog').open) $('#group-call-dialog').close(); syncSidebarCall();
+  if ($('#group-call-dialog').open) $('#group-call-dialog').close(); syncCallDock(); syncSidebarCall();
 }
 $('#group-call-accept').addEventListener('click', acceptGroupCall);
 $('#group-call-leave').addEventListener('click', () => finishGroupCall(true));
@@ -859,8 +886,12 @@ function syncSidebarCall() {
   mute.title = track && !track.enabled ? 'Включить микрофон' : 'Выключить микрофон';
   mute.setAttribute('aria-label', mute.title);
 }
-$('#sidebar-call-open').addEventListener('click', () => {
-  if (groupCall) setGroupMinimized(false); else if (call) setCallMinimized(false);
+$('#sidebar-call-open').addEventListener('click', async () => {
+  const roomId = groupCall?.roomId || call?.roomId;
+  try {
+    if (roomId && rooms.some(room => room.id === roomId)) await openRoom(roomId);
+    if (groupCall) setGroupMinimized(false); else if (call) setCallMinimized(false);
+  } catch (error) { fail(error); }
 });
 $('#sidebar-call-mute').addEventListener('click', () => { if (groupCall) $('#group-call-mute').click(); else if (call) $('#call-mute').click(); });
 $('#sidebar-call-end').addEventListener('click', () => { if (groupCall) finishGroupCall(true); else if (call) finishCall(true); });
