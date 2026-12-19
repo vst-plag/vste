@@ -6,6 +6,8 @@ const $ = (selector) => document.querySelector(selector);
 const escapeHTML = (value = '') => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const initial = (name) => (name || '?').trim().charAt(0).toUpperCase();
 const validColor = (value) => /^#[0-9a-f]{6}$/i.test(value || '') ? value : '#7775f8';
+// Прежний стандартный фиолетовый отображаем как новый базовый малиновый.
+const themeColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#ad0754' : validColor(value);
 const usernameLabel = (value) => value ? '@' + value : 'Имя пользователя не задано';
 const avatarCache = new Map();
 async function resolveAvatar(person) {
@@ -206,7 +208,7 @@ function applyProfile() {
   $('#profile-name').textContent = profile.nickname;
   $('#profile-avatar').innerHTML = avatarContents(profile, profile.nickname);
   $('#profile-avatar').style.background = validColor(profile.avatar_color);
-  document.documentElement.style.setProperty('--accent', validColor(profile.accent_color));
+  document.documentElement.style.setProperty('--accent', themeColor(profile.accent_color));
 }
 async function searchProfiles(query) {
   const nicknameQuery = query.replace(/[\\%_]/g, '\\$&');
@@ -267,7 +269,7 @@ $('#profile-button').addEventListener('click', async () => {
   await resolveAvatar(profile);
   clearAvatarPreview(); $('#avatar-file').value = '';
   $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
-  $('#accent-color').value = validColor(profile.accent_color);
+  $('#accent-color').value = themeColor(profile.accent_color);
   updateProfilePreview(); $('#profile-dialog').showModal();
 });
 $('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
