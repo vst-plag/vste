@@ -37,9 +37,10 @@ async function startSession(currentUser) {
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
   profile = data; $('#profile-name').textContent = profile.nickname; $('#profile-avatar').textContent = initial(profile.nickname);
-  showApp(); updatePresence(); await loadRooms(); subscribe();
+  showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
 }
 function resetSession() {
+  finishCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
@@ -92,6 +93,7 @@ function updateChatHeader() {
   $('#chat-avatar').textContent = activeRoom.type === 'channel' ? '♬' : initial(activeRoom.displayName);
   $('#chat-avatar').className = `avatar ${activeRoom.type}`;
   const canWrite = activeRoom.type !== 'channel' || activeRoom.created_by === user.id;
+  $('#audio-call').classList.toggle('hidden', activeRoom.type !== 'direct'); $('#video-call').classList.toggle('hidden', activeRoom.type !== 'direct');
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
@@ -101,12 +103,14 @@ async function openRoom(id) {
   await loadMessages(id);
 }
 async function loadMessages(roomId) {
-  const {data, error} = await client.from('messages').select('id,content,sender_id,created_at,profiles(nickname)').eq('room_id', roomId).order('created_at', {ascending:true});
+  const {data, error} = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles(nickname)').eq('room_id', roomId).order('created_at', {ascending:true});
   if (error) throw error;
+  if (!activeRoom || activeRoom.id !== roomId) return;
+  const attachments = await Promise.all(data.map(async m => { if (!m.file_path) return null; const {data: signed, error} = await client.storage.from('chat-files').createSignedUrl(m.file_path, 3600); return error ? null : signed.signedUrl; }));
   if (!activeRoom || activeRoom.id !== roomId) return;
   const container = $('#messages');
   const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
-  container.innerHTML = data.length ? data.map(m => `<div class="message ${m.sender_id === user.id ? 'mine' : ''}">${m.sender_id !== user.id ? `<div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')}</div>` : ''}<div class="bubble">${escapeHTML(m.content)}</div><time>${formatTime(m.created_at)}</time></div>`).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+  container.innerHTML = data.length ? data.map((m, index) => `<div class="message ${m.sender_id === user.id ? 'mine' : ''}">${m.sender_id !== user.id ? `<div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')}</div>` : ''}<div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}</div><time>${formatTime(m.created_at)}</time></div>`).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }
 async function findUsers() {
@@ -161,4 +165,137 @@ $('#message-form').addEventListener('submit', async e => {
   try { const {error} = await client.from('messages').insert({room_id:roomId,sender_id:user.id,content}); if (error) throw error; if (input.value.trim() === content) input.value = ''; await Promise.all([loadMessages(roomId), loadRooms()]); $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
 });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
+
+// Файлы находятся в приватном бакете: временные ссылки получают только участники комнаты.
+function renderAttachment(message, url) {
+  if (!url) return '<div class="attachment">Файл недоступен</div>';
+  const safeUrl = escapeHTML(url), name = escapeHTML(message.file_name || 'Файл');
+  let preview = '';
+  if (/^image\/(jpeg|png|gif|webp|avif)$/i.test(message.file_type)) preview = `<img src="${safeUrl}" alt="${name}" loading="lazy">`;
+  else if (/^video\/(mp4|webm|ogg)$/i.test(message.file_type)) preview = `<video src="${safeUrl}" controls preload="metadata"></video>`;
+  return `<div class="attachment">${preview}<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">📎 ${name}</a></div>`;
+}
+$('#attach-button').addEventListener('click', () => $('#file-input').click());
+$('#file-input').addEventListener('change', async e => {
+  const file = e.target.files[0], room = activeRoom; e.target.value = '';
+  if (!file || !room) return;
+  if (file.size > 25 * 1024 * 1024) return notify('Максимальный размер файла — 25 МБ.');
+  const path = `${room.id}/${user.id}/${crypto.randomUUID()}`;
+  const button = $('#attach-button'); setBusy(button, true); notify('Загрузка файла...');
+  let uploaded = false;
+  try {
+    const {error: uploadError} = await client.storage.from('chat-files').upload(path, file, {contentType:file.type || 'application/octet-stream'});
+    if (uploadError) throw uploadError; uploaded = true;
+    const {error} = await client.from('messages').insert({room_id:room.id,sender_id:user.id,content:'📎 Файл',file_path:path,file_name:file.name.slice(0,255),file_type:(file.type || 'application/octet-stream').slice(0,100)});
+    if (error) throw error;
+    await Promise.all([loadMessages(room.id),loadRooms()]);
+    if (activeRoom?.id === room.id) $('#messages').scrollTop = $('#messages').scrollHeight;
+  } catch (error) { if (uploaded) await client.storage.from('chat-files').remove([path]); fail(error); }
+  finally { setBusy(button, false); }
+});
+
+// STUN помогает установить прямое соединение. Для сетей с ограничениями добавьте свой TURN.
+const ICE_SERVERS = [{urls:'stun:stun.l.google.com:19302'}];
+let callChannel = null, call = null, signalQueue = Promise.resolve(), pendingIce = new Map();
+function subscribeCalls() {
+  if (callChannel) client.removeChannel(callChannel);
+  callChannel = client.channel('call-signals-' + user.id)
+    .on('postgres_changes', {event:'INSERT',schema:'public',table:'call_signals',filter:`recipient_id=eq.${user.id}`}, ({new: signal}) => {
+      signalQueue = signalQueue.then(() => handleSignal(signal)).catch(error => { fail(error); finishCall(true); });
+    }).subscribe();
+}
+async function sendSignal(kind, payload = {}) {
+  if (!call) return;
+  const {error} = await client.from('call_signals').insert({room_id:call.roomId,call_id:call.id,sender_id:user.id,recipient_id:call.peerId,kind,payload});
+  if (error) throw error;
+}
+function showCall(name, status, incoming = false) {
+  $('#call-name').textContent = name; $('#call-status').textContent = status;
+  $('#call-accept').classList.toggle('hidden', !incoming); $('#call-mute').classList.toggle('hidden', incoming);
+  $('#call-hangup').textContent = incoming ? 'Отклонить' : 'Завершить';
+  if (!$('#call-dialog').open) $('#call-dialog').showModal();
+}
+async function setupPeer(video) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
+  const current = call;
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true, video});
+  if (call !== current) { stream.getTracks().forEach(t => t.stop()); return null; }
+  current.stream = stream;
+  const pc = new RTCPeerConnection({iceServers:ICE_SERVERS}); current.pc = pc;
+  stream.getTracks().forEach(track => pc.addTrack(track, stream));
+  $('#local-video').srcObject = stream; $('#call-videos').classList.toggle('hidden', !video);
+  pc.ontrack = event => { const remote = event.streams[0]; if (video) $('#remote-video').srcObject = remote; else $('#remote-audio').srcObject = remote; };
+  pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
+  pc.onconnectionstatechange = () => {
+    if (call !== current) return;
+    if (pc.connectionState === 'connected') { clearTimeout(current.timer); $('#call-status').textContent = 'На связи'; }
+    if (pc.connectionState === 'failed') { notify('Не удалось соединиться. Возможно, требуется TURN-сервер.'); finishCall(true); }
+    if (pc.connectionState === 'disconnected') $('#call-status').textContent = 'Связь прервалась, переподключение...';
+  };
+  return pc;
+}
+function startCallTimer(current) { current.timer = setTimeout(() => { if (call === current) { notify('Нет ответа на звонок.'); finishCall(true); } }, 60000); }
+async function beginCall(video) {
+  if (call) return notify('Сначала завершите текущий звонок.');
+  const room = activeRoom, other = room?.room_members.find(m => m.user_id !== user.id);
+  if (!room || room.type !== 'direct' || !other) return;
+  call = {id:crypto.randomUUID(),roomId:room.id,peerId:other.user_id,video,ice:[],stream:null,pc:null};
+  const current = call; showCall(room.displayName, 'Звоним...'); startCallTimer(current);
+  try {
+    const pc = await setupPeer(video); if (!pc || call !== current) return;
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    if (call === current) await sendSignal('offer', {sdp:pc.localDescription.toJSON(),video});
+  } catch (error) { fail(error); finishCall(true); }
+}
+async function applyIce() {
+  if (!call?.pc?.remoteDescription) return;
+  while (call.ice.length) await call.pc.addIceCandidate(call.ice.shift());
+}
+async function handleSignal(signal) {
+  if (!user || signal.recipient_id !== user.id || Date.now() - new Date(signal.created_at).getTime() > 120000) return;
+  if (signal.kind === 'ice' && (!call || call.id !== signal.call_id)) {
+    // ICE может прийти до offer. Храним ограниченный буфер недолго.
+    if (!pendingIce.has(signal.call_id)) { if (pendingIce.size >= 20) pendingIce.delete(pendingIce.keys().next().value); pendingIce.set(signal.call_id, []); setTimeout(() => pendingIce.delete(signal.call_id), 120000); }
+    const list = pendingIce.get(signal.call_id); if (list.length < 100) list.push(signal.payload); return;
+  }
+  if (signal.kind === 'offer') {
+    if (call) {
+      // Не прерываем существующий звонок, но сообщаем второму абоненту, что занято.
+      await client.from('call_signals').insert({room_id:signal.room_id,call_id:signal.call_id,sender_id:user.id,recipient_id:signal.sender_id,kind:'decline',payload:{}}); return;
+    }
+    const room = rooms.find(r => r.id === signal.room_id && r.type === 'direct' && r.room_members.some(m => m.user_id === signal.sender_id));
+    if (!room) return;
+    call = {id:signal.call_id,roomId:signal.room_id,peerId:signal.sender_id,video:signal.payload.video === true,offer:signal.payload.sdp,ice:pendingIce.get(signal.call_id) || [],stream:null,pc:null};
+    pendingIce.delete(signal.call_id); showCall(room.displayName, call.video ? 'Входящий видеозвонок' : 'Входящий аудиозвонок', true); startCallTimer(call); return;
+  }
+  if (!call || call.id !== signal.call_id || call.peerId !== signal.sender_id || call.roomId !== signal.room_id) return;
+  if (signal.kind === 'ice') { if (call.ice.length < 100) call.ice.push(signal.payload); await applyIce(); }
+  if (signal.kind === 'answer' && call.pc) { await call.pc.setRemoteDescription(signal.payload); await applyIce(); $('#call-status').textContent = 'Соединение...'; }
+  if (signal.kind === 'hangup' || signal.kind === 'decline') { notify(signal.kind === 'decline' ? 'Звонок отклонён или абонент занят.' : 'Звонок завершён.'); finishCall(false); }
+}
+async function acceptCall() {
+  if (!call?.offer) return;
+  const current = call;
+  $('#call-accept').classList.add('hidden'); $('#call-mute').classList.remove('hidden'); $('#call-hangup').textContent = 'Завершить'; $('#call-status').textContent = 'Соединение...';
+  try {
+    const pc = await setupPeer(current.video); if (!pc || call !== current) return;
+    await pc.setRemoteDescription(current.offer); await applyIce();
+    const answer = await pc.createAnswer(); await pc.setLocalDescription(answer);
+    if (call === current) await sendSignal('answer', pc.localDescription.toJSON());
+  } catch (error) { fail(error); finishCall(true); }
+}
+function finishCall(tellPeer) {
+  if (!call) return;
+  const old = call;
+  if (tellPeer && user) sendSignal(old.offer && !old.pc ? 'decline' : 'hangup').catch(console.error);
+  call = null; clearTimeout(old.timer); old.pc?.close(); old.stream?.getTracks().forEach(track => track.stop());
+  $('#local-video').srcObject = null; $('#remote-video').srcObject = null; $('#remote-audio').srcObject = null;
+  $('#call-videos').classList.add('hidden'); if ($('#call-dialog').open) $('#call-dialog').close();
+}
+$('#audio-call').addEventListener('click', () => beginCall(false));
+$('#video-call').addEventListener('click', () => beginCall(true));
+$('#call-accept').addEventListener('click', acceptCall);
+$('#call-hangup').addEventListener('click', () => finishCall(true));
+$('#call-dialog').addEventListener('cancel', e => { e.preventDefault(); finishCall(true); });
+$('#call-mute').addEventListener('click', () => { const track = call?.stream?.getAudioTracks()[0]; if (!track) return; track.enabled = !track.enabled; $('#call-mute').textContent = track.enabled ? '🎙' : '🔇'; $('#call-mute').title = track.enabled ? 'Выключить микрофон' : 'Включить микрофон'; });
 init();
