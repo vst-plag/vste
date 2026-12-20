@@ -85,6 +85,8 @@ let blockedUsers = [], blocksAvailable = false, blocksVersion = 0, selectedCardI
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
 const channelDetailsByCommunity=new Map(), channelDetailsInFlight=new Map();
 let channelSettingsContext=null;
+const voiceDetailsByCommunity=new Map(), voiceDetailsInFlight=new Map();
+let voiceSettingsContext=null;
 let friends = [], friendsAvailable = false, friendsViewOpen = false, friendsTab = 'friends', friendsVersion = 0, friendsChannel = null, friendsRefreshTimer = null;
 const pendingReactions = new Map();
 let messagePageRoom=null, messagePageLimit=100;
@@ -147,7 +149,8 @@ function resetSession() {
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
   if ($('#notification-scope-dialog').open) $('#notification-scope-dialog').close();
   if ($('#community-channel-settings-dialog').open) $('#community-channel-settings-dialog').close();
-  mediaCacheEpoch++; channelDetailsByCommunity.clear();channelDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  if ($('#community-voice-settings-dialog').open) $('#community-voice-settings-dialog').close();
+  mediaCacheEpoch++; channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -286,6 +289,7 @@ function renderRooms() {
   for (const selector of ['.sidebar-search', '.sidebar-header', '#friends-open', '#filters', '.list-heading', '#room-list']) $(selector).classList.toggle('hidden', !!community);
   if (community) {
     if(activeRoom && community.channels.includes(activeRoom.id) && !$('#community-channel-settings-dialog').open) refreshCommunityChannelDetails(community.id);
+    if((community.voice_channels || []).length && !$('#community-voice-settings-dialog').open) refreshCommunityVoiceDetails(community.id);
     $('#community-name').textContent = community.name;
     const isOwner=community.owner_id===user.id; for(const action of ['invite','settings','channel','voice']) document.querySelector(`[data-community-menu-action="${action}"]`).classList.toggle('hidden',!isOwner); document.querySelector('[data-community-menu-action="leave"]').classList.toggle('hidden',isOwner);
     $('#community-description').textContent = community.description || ''; $('#community-description').classList.toggle('hidden', !community.description);
@@ -295,7 +299,7 @@ function renderRooms() {
     $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-voice').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-copy-invite').classList.toggle('hidden', community.owner_id !== user.id);
-    $('#community-voice-list').innerHTML = (community.voice_channels || []).map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<div class="voice-channel-block"><div class="community-voice-row"><button type="button" class="community-channel ${groupCall?.voice && groupCall.roomId === r.id ? 'active' : ''}" data-voice-id="${escapeHTML(r.id)}"><span>◖</span> ${escapeHTML(r.displayName)}</button>${community.owner_id === user.id ? `<button type="button" class="voice-delete" data-delete-voice="${escapeHTML(r.id)}" aria-label="Удалить голосовой канал ${escapeHTML(r.displayName)}" title="Удалить канал">×</button>` : ''}</div><div class="voice-participants">${(voiceRosterCache.get(r.id) || []).map(p => `<div class="voice-participant"><span class="voice-participant-avatar">${escapeHTML(initial(p.name))}</span>${escapeHTML(p.name || 'Участник')}</div>`).join('')}</div></div>`).join('');
+    $('#community-voice-list').innerHTML = (community.voice_channels || []).map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<div class="voice-channel-block"><div class="community-voice-row"><button type="button" class="community-channel ${groupCall?.voice && groupCall.roomId === r.id ? 'active' : ''}" data-voice-id="${escapeHTML(r.id)}"><span>◖</span> ${escapeHTML(r.displayName)}</button>${voiceCapacityLabel(community.id,r.id)}${community.owner_id === user.id ? `<button type="button" class="voice-settings-open" data-voice-settings="${escapeHTML(r.id)}" aria-label="Настройки голосового канала ${escapeHTML(r.displayName)}" title="Настроить канал">⚙</button><button type="button" class="voice-delete" data-delete-voice="${escapeHTML(r.id)}" aria-label="Удалить голосовой канал ${escapeHTML(r.displayName)}" title="Удалить канал">×</button>` : ''}</div><div class="voice-participants">${(voiceRosterCache.get(r.id) || []).map(p => `<div class="voice-participant"><span class="voice-participant-avatar">${escapeHTML(initial(p.name))}</span>${escapeHTML(p.name || 'Участник')}</div>`).join('')}</div></div>`).join('');
     $('#community-channel-list').innerHTML = community.channels.map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}</button>`).join('');
   }
   const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
@@ -344,6 +348,20 @@ async function loadCommunityChannelDetails(communityId,force=false){
  channelDetailsInFlight.set(communityId,request);return request;
 }
 function refreshCommunityChannelDetails(communityId){const cached=channelDetailsByCommunity.get(communityId);if(cached && cached.expires>Date.now())return;loadCommunityChannelDetails(communityId).catch(error=>console.warn('Не удалось загрузить темы каналов:',error));}
+// Настройки голосовых каналов кешируются отдельно и не задерживают отображение чатов.
+async function loadCommunityVoiceDetails(communityId,force=false){
+ if(!user)throw new Error('Требуется авторизация.');const cached=voiceDetailsByCommunity.get(communityId);
+ if(!force && cached && cached.expires>Date.now()){if(cached.error)throw cached.error;return cached.limits;}
+ if(voiceDetailsInFlight.has(communityId))return voiceDetailsInFlight.get(communityId);
+ const uid=user.id,epoch=mediaCacheEpoch;
+ const request=Promise.resolve().then(async()=>{const {data,error}=await client.rpc('list_community_voice_details',{p_community_id:communityId});if(error)throw error;
+  const limits=new Map((data || []).filter(x=>Number.isInteger(x.user_limit) && x.user_limit>=1 && x.user_limit<=4).map(x=>[x.room_id,x.user_limit]));
+  if(user?.id===uid && epoch===mediaCacheEpoch){voiceDetailsByCommunity.set(communityId,{limits,expires:Date.now()+30000});if(selectedCommunityId===communityId)renderRooms();}return limits;
+ }).catch(error=>{if(user?.id===uid && epoch===mediaCacheEpoch)voiceDetailsByCommunity.set(communityId,{limits:cached?.limits || new Map(),error,expires:Date.now()+30000});throw error;}).finally(()=>{if(voiceDetailsInFlight.get(communityId)===request)voiceDetailsInFlight.delete(communityId);});
+ voiceDetailsInFlight.set(communityId,request);return request;
+}
+function refreshCommunityVoiceDetails(communityId){const cached=voiceDetailsByCommunity.get(communityId);if(cached && cached.expires>Date.now())return;loadCommunityVoiceDetails(communityId).catch(error=>console.warn('Не удалось загрузить параметры голосовых каналов:',error));}
+function voiceCapacityLabel(communityId,roomId){const limit=voiceDetailsByCommunity.get(communityId)?.limits.get(roomId),roster=voiceRosterCache.get(roomId);return limit && roster ? `<small class="voice-capacity" title="Участников / лимит">${roster.length}/${limit}</small>` : '';}
 function updateChatHeader() {
   if (!activeRoom) return;
   $('#chat-title').textContent = activeRoom.displayName;
@@ -1080,6 +1098,13 @@ document.querySelectorAll('[data-community-settings-tab]').forEach(b=>b.addEvent
 function leaveCommunitySettingsFor(target){if(!settingsCommunityId || selectedCommunityId!==settingsCommunityId)return;if(!window.confirm('Перейти? Несохранённые изменения профиля будут потеряны.'))return;$('#community-settings-dialog').close();$(target).click();}
 $('#community-settings-members-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-members-open'));
 $('#community-settings-invite-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-copy-invite'));
+$('#community-invite-revoke').addEventListener('click',async()=>{
+ const button=$('#community-invite-revoke'),id=settingsCommunityId,uid=user?.id,epoch=mediaCacheEpoch,community=communities.find(c=>c.id===id);
+ if(!id || !uid || !community || community.owner_id!==uid || button.disabled)return;
+ if(!window.confirm('Отозвать все действующие ссылки-приглашения? Уже вступившие участники останутся в сообществе.'))return;
+ setBusy(button,true);try{const {data,error}=await client.rpc('revoke_community_invites',{p_community_id:id});if(error)throw error;if(user?.id===uid && mediaCacheEpoch===epoch)notify(data?'Ссылки-приглашения отозваны.':'Ссылок-приглашений не найдено.');}catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для отзыва приглашений выполните актуальный setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}
+});
+
 $('#community-banner-file').addEventListener('change',e=>{const file=e.target.files[0];e.target.value='';if(!file)return;if(!validBannerFile(file))return notify('Выберите JPG, PNG, WebP или GIF размером до 5 МБ.');clearCommunityBannerPreview();communityBannerFile=file;communityBannerPreviewUrl=URL.createObjectURL(file);showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
 $('#community-banner-remove').addEventListener('click',()=>{clearCommunityBannerPreview();communityBannerRemove=true;showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
 $('#community-settings-icon').addEventListener('change', e => {
@@ -1217,7 +1242,7 @@ $('#community-custom-roles-content').addEventListener('click',async e=>{const bu
 async function showCommunityModeration(id){
  const {data,error}=await client.rpc('list_community_moderation',{p_community_id:id}); if(membersCommunityId!==id || !$('#community-members-dialog').open)return; if(error){$('#community-ban-list').textContent='Не удалось загрузить блокировки. Выполните актуальный setup_all.sql.';$('#community-moderation-log').textContent='';return;}
  $('#community-ban-list').innerHTML=(data.bans||[]).map(b=>`<div class="moderation-row"><span><strong>${escapeHTML(b.name || 'Участник')}</strong>${b.reason ? `<small>${escapeHTML(b.reason)}</small>` : ''}</span><button type="button" class="member-action" data-unban-id="${escapeHTML(b.id)}">Разблокировать</button></div>`).join('') || '<p class="modal-hint">Нет блокировок.</p>';
- const actionLabels={ban:'заблокировал',unban:'разблокировал',member_join:'добавил участника / участник вступил',member_leave:'участник вышел или был удалён',admin_grant:'назначил администратора',admin_revoke:'снял администратора',role_create:'создал роль',role_delete:'удалил роль',role_edit:'изменил название или цвет роли',role_permissions:'изменил право модерации роли',role_assign:'назначил роль участнику',role_unassign:'снял роль участника',text_create:'создал текстовый канал',text_delete:'удалил текстовый канал',text_edit:'изменил текстовый канал',voice_create:'создал голосовой канал',voice_delete:'удалил голосовой канал',settings_update:'изменил настройки сообщества'};
+ const actionLabels={ban:'заблокировал',unban:'разблокировал',member_join:'добавил участника / участник вступил',member_leave:'участник вышел или был удалён',admin_grant:'назначил администратора',admin_revoke:'снял администратора',role_create:'создал роль',role_delete:'удалил роль',role_edit:'изменил название или цвет роли',role_permissions:'изменил право модерации роли',role_assign:'назначил роль участнику',role_unassign:'снял роль участника',text_create:'создал текстовый канал',text_delete:'удалил текстовый канал',text_edit:'изменил текстовый канал',voice_create:'создал голосовой канал',voice_delete:'удалил голосовой канал',voice_edit:'изменил голосовой канал',invite_create:'создал ссылку-приглашение',invite_revoke:'отозвал приглашения',settings_update:'изменил настройки сообщества'};
  const targetActions=new Set(['ban','unban','member_join','member_leave','admin_grant','admin_revoke','role_assign','role_unassign']);
  $('#community-moderation-log').innerHTML=(data.log||[]).map(l=>`<div class="moderation-entry"><strong>${escapeHTML(l.actor)}</strong> ${escapeHTML(actionLabels[l.action] || 'выполнил действие')}${targetActions.has(l.action)?` <strong>${escapeHTML(l.target)}</strong>`:''}<small>${escapeHTML(new Date(l.created_at).toLocaleString())}${l.reason ? ' · '+escapeHTML(l.reason):''}</small></div>`).join('') || '<p class="modal-hint">Пока нет действий.</p>';
 }
@@ -1335,6 +1360,14 @@ async function joinVoiceChannel(roomId) {
   } catch (error) { if (groupCall === g) { fail(error); finishGroupCall(false); } }
 }
 $('#community-voice-list').addEventListener('click', async e => {
+  const settings=e.target.closest('[data-voice-settings]');
+  if(settings){
+    const id=settings.dataset.voiceSettings,community=communities.find(c=>c.id===selectedCommunityId && (c.voice_channels || []).includes(id)),room=rooms.find(r=>r.id===id),uid=user?.id,epoch=mediaCacheEpoch;
+    if(!room || !community || community.owner_id!==uid || settings.disabled)return;setBusy(settings,true);
+    try{const limits=await loadCommunityVoiceDetails(community.id,true);if(user?.id!==uid || mediaCacheEpoch!==epoch || selectedCommunityId!==community.id || !communities.some(c=>c.id===community.id && c.owner_id===uid && (c.voice_channels || []).includes(id)))return;if(!limits.has(id))return notify('Голосовой канал больше недоступен.');
+      voiceSettingsContext={communityId:community.id,roomId:id,userId:uid,epoch};$('#community-voice-settings-name').value=rooms.find(r=>r.id===id)?.name || room.displayName;$('#community-voice-settings-limit').value=String(limits.get(id));if(!$('#community-voice-settings-dialog').open)$('#community-voice-settings-dialog').showModal();
+    }catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для настроек голосового канала выполните актуальный setup_all.sql в Supabase.');else fail(error);}finally{setBusy(settings,false);}return;
+  }
   const remove = e.target.closest('[data-delete-voice]');
   if (remove) {
     const room = rooms.find(r => r.id === remove.dataset.deleteVoice); if (!room) return;
@@ -1348,6 +1381,18 @@ $('#community-voice-list').addEventListener('click', async e => {
     return;
   }
   const join = e.target.closest('[data-voice-id]'); if (join) await joinVoiceChannel(join.dataset.voiceId);
+});
+
+$('#community-voice-settings-close').addEventListener('click',()=>$('#community-voice-settings-dialog').close());
+$('#community-voice-settings-dialog').addEventListener('close',()=>{voiceSettingsContext=null;});
+$('#community-voice-settings-form').addEventListener('submit',async e=>{
+ e.preventDefault();const context=voiceSettingsContext,button=e.submitter;if(!context || !button || button.disabled || user?.id!==context.userId || context.epoch!==mediaCacheEpoch)return;
+ const community=communities.find(c=>c.id===context.communityId && c.owner_id===context.userId && (c.voice_channels || []).includes(context.roomId));if(!community)return notify('Голосовой канал больше недоступен.');
+ const name=$('#community-voice-settings-name').value.trim(),limit=Number($('#community-voice-settings-limit').value);if(!name || name.length>80 || !Number.isInteger(limit) || limit<1 || limit>4)return notify('Проверьте название и лимит канала.');setBusy(button,true);
+ try{const {error}=await client.rpc('update_community_voice_settings',{p_community_id:context.communityId,p_room_id:context.roomId,p_name:name,p_user_limit:limit});if(error)throw error;if(user?.id!==context.userId || context.epoch!==mediaCacheEpoch)return;
+  const cached=voiceDetailsByCommunity.get(context.communityId),limits=new Map(cached?.limits || []);limits.set(context.roomId,limit);voiceDetailsByCommunity.set(context.communityId,{limits,expires:Date.now()+30000});
+  const room=rooms.find(r=>r.id===context.roomId);if(room){room.name=name;room.displayName=name;}if(groupCall?.voice && groupCall.roomId===context.roomId){groupCall.roomName=name;$('#group-call-name').textContent=name;syncSidebarCall();}if(voiceSettingsContext===context && $('#community-voice-settings-dialog').open)$('#community-voice-settings-dialog').close();renderRooms();notify('Голосовой канал обновлён.');loadRooms().catch(console.error);
+ }catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для настроек голосового канала выполните актуальный setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}
 });
 
 // Файлы находятся в приватном бакете: временные ссылки получают только участники комнаты.

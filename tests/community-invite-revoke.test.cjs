@@ -1,0 +1,6 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const source=fs.readFileSync('app.js','utf8'),start=source.indexOf("$('#community-invite-revoke').addEventListener"),end=source.indexOf("\n$('#community-banner-file')",start);assert(start>=0&&end>start);
+let listener,calls=[],notices=[],confirmed=true;const button={disabled:false,addEventListener:(name,handler)=>{assert.equal(name,'click');listener=handler}};
+const ctx={$:()=>button,settingsCommunityId:'c',user:{id:'owner'},mediaCacheEpoch:0,communities:[{id:'c',owner_id:'owner'}],window:{confirm:()=>confirmed},setBusy:(b,value)=>{b.disabled=value},client:{rpc:async(name,args)=>{calls.push({name,args});return {data:true,error:null}}},notify:x=>notices.push(x),fail:e=>{throw e},Promise};
+vm.createContext(ctx);vm.runInContext(source.slice(start,end),ctx);
+(async()=>{confirmed=false;await listener();assert.equal(calls.length,0);confirmed=true;ctx.user={id:'member'};await listener();assert.equal(calls.length,0);ctx.user={id:'owner'};await listener();assert.equal(calls.length,1);assert.equal(calls[0].name,'revoke_community_invites');assert.equal(calls[0].args.p_community_id,'c');assert.equal(button.disabled,false);assert(notices[0].includes('отозваны'));console.log('Invite revocation UI checks owner, confirmation and RPC: OK')})().catch(e=>{console.error(e);process.exitCode=1});
