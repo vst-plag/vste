@@ -1,7 +1,7 @@
 -- Закреплённые сообщения текстовых каналов. Обычные сообщения не изменяются.
 begin;
 alter table public.community_moderation_log drop constraint if exists community_moderation_log_action_check;
-alter table public.community_moderation_log add constraint community_moderation_log_action_check check(action in ('ban','unban','member_join','member_leave','admin_grant','admin_revoke','role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','text_edit','voice_create','voice_delete','voice_edit','invite_create','invite_revoke','settings_update','category_create','category_edit','category_delete','category_move','pin_add','pin_remove','message_delete'));
+alter table public.community_moderation_log add constraint community_moderation_log_action_check check(action in ('ban','unban','member_join','member_leave','admin_grant','admin_revoke','role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','text_edit','voice_create','voice_delete','voice_edit','invite_create','invite_revoke','settings_update','category_create','category_edit','category_delete','category_move','pin_add','pin_remove','message_delete','timeout_set','timeout_remove'));
 create table if not exists public.community_pinned_messages (
  room_id uuid not null references public.community_channels(room_id) on delete cascade,
  message_id uuid not null references public.messages(id) on delete cascade,
