@@ -690,13 +690,18 @@ function updateProfilePreview() {
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
   $('#preview-avatar').style.background = avatarColor(profile.avatar_color);
 }
-async function openSettings(tab = 'profile') {
+async function openSettings(tab = 'appearance') {
   if (!profile) return;
-  await resolveAvatar(profile);
-  clearAvatarPreview(); $('#avatar-file').value = '';
-  $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
-  $('#accent-color').value = themeColor(profile.accent_color); $('#profile-bio').value = profile.bio || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
-  updateProfilePreview(); showSettingsTab(tab); if (!$('#profile-dialog').open) $('#profile-dialog').showModal();
+  if (tab === 'profile') {
+    await resolveAvatar(profile);
+    clearAvatarPreview(); $('#avatar-file').value = '';
+    $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
+    $('#profile-bio').value = profile.bio || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
+    updateProfilePreview();
+  } else $('#accent-color').value = themeColor(profile.accent_color);
+  $('#profile-dialog').classList.toggle('profile-editor-mode',tab === 'profile');
+  $('#profile-dialog').setAttribute('aria-label',tab === 'profile' ? 'Редактирование профиля' : 'Настройки сайта');
+  showSettingsTab(tab); if (!$('#profile-dialog').open) $('#profile-dialog').showModal();
 }
 $('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
 $('#profile-dialog').addEventListener('close', clearAvatarPreview);
@@ -757,7 +762,7 @@ $('#profile-form').addEventListener('submit', async e => {
       if (error) { uploadedPath = null; throw error; }
       avatar_path = uploadedPath;
     }
-    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, bio:$('#profile-bio').value.trim(), banner_color:validColor($('#profile-banner').value), avatar_color:validColor(profile.avatar_color), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, bio:$('#profile-bio').value.trim(), banner_color:validColor($('#profile-banner').value), avatar_color:validColor(profile.avatar_color), accent_color:validColor(profile.accent_color)}).eq('id', user.id).select().single();
     if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
     saved = true; profile = data; await resolveAvatar(profile); applyProfile(); $('#profile-dialog').close();
     if (previousPath && previousPath !== avatar_path) { avatarCache.delete(previousPath); await client.storage.from('profile-avatars').remove([previousPath]); }
@@ -1409,7 +1414,9 @@ async function listVoiceDevices() {
   $('#voice-output-hint').textContent=output.disabled?'Выбор динамика не поддерживается этим браузером; используется системное устройство.':'Для выбора динамика браузер может запросить разрешение.';
 }
 function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); }
-$('#settings-open').addEventListener('click',()=>openSettings().catch(fail));
+$('#settings-open').addEventListener('click',()=>openSettings('appearance').catch(fail));
+$('#profile-edit-open').addEventListener('click',()=>openSettings('profile').catch(fail));
+$('#save-accent').addEventListener('click',async()=>{if(!user || !profile)return;const button=$('#save-accent'),uid=user.id,color=validColor($('#accent-color').value);setBusy(button,true);try{const {data,error}=await client.from('profiles').update({accent_color:color}).eq('id',uid).select().single();if(error)throw error;if(user?.id===uid){profile={...profile,...data};applyProfile();notify('Цвет интерфейса сохранён.');}}catch(error){fail(error);}finally{setBusy(button,false);}});
 document.querySelectorAll('[data-settings-tab]').forEach(b=>b.addEventListener('click',()=>showSettingsTab(b.dataset.settingsTab)));
 $('#close-voice-settings').addEventListener('click',()=>$('#profile-dialog').close());
 $('#profile-dialog').addEventListener('close',()=>{stopMicTest();stopCameraTest();});
@@ -1441,7 +1448,7 @@ async function showUserCard(id) {
 $('#profile-button').addEventListener('click',()=>showUserCard(user?.id).catch(fail));
 $('#user-card-close').addEventListener('click',()=>$('#user-card-dialog').close());
 $('#user-card-dialog').addEventListener('close',()=>{profileCardVersion++;});
-$('#user-card-edit').addEventListener('click',()=>{$('#user-card-dialog').close();openSettings().catch(fail);});
+$('#user-card-edit').addEventListener('click',()=>{$('#user-card-dialog').close();openSettings('profile').catch(fail);});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-profile-id]');if(b)showUserCard(b.dataset.profileId).catch(fail);});
 $('#chat-avatar').addEventListener('click',()=>{if(activeRoom?.type==='direct'){const other=activeRoom.room_members.find(m=>m.user_id!==user.id);if(other)showUserCard(other.user_id).catch(fail);}});
 
