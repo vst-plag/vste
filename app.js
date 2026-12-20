@@ -346,10 +346,10 @@ async function loadCommunityChannelDetails(communityId,force=false){
  const request=Promise.resolve().then(async()=>{
   const {data,error}=await client.rpc('list_community_channel_details',{p_community_id:communityId});
   if(error)throw error;
-  const topics=new Map((data || []).map(item=>[item.room_id,item.topic || '']));
-  if(user?.id===uid && epoch===mediaCacheEpoch){channelDetailsByCommunity.set(communityId,{topics,expires:Date.now()+30000});if(activeRoom && communities.find(c=>c.id===communityId)?.channels.includes(activeRoom.id))updateChatHeader();}
+  const topics=new Map((data || []).map(item=>[item.room_id,item.topic || ''])),slowmodes=new Map((data || []).map(item=>[item.room_id,Number(item.slowmode_seconds)||0]));
+  if(user?.id===uid && epoch===mediaCacheEpoch){channelDetailsByCommunity.set(communityId,{topics,slowmodes,expires:Date.now()+30000});if(activeRoom && communities.find(c=>c.id===communityId)?.channels.includes(activeRoom.id))updateChatHeader();}
   return topics;
- }).catch(error=>{if(user?.id===uid && epoch===mediaCacheEpoch)channelDetailsByCommunity.set(communityId,{topics:cached?.topics || new Map(),error,expires:Date.now()+30000});throw error;}).finally(()=>{if(channelDetailsInFlight.get(communityId)===request)channelDetailsInFlight.delete(communityId);});
+ }).catch(error=>{if(user?.id===uid && epoch===mediaCacheEpoch)channelDetailsByCommunity.set(communityId,{topics:cached?.topics || new Map(),slowmodes:cached?.slowmodes || new Map(),error,expires:Date.now()+30000});throw error;}).finally(()=>{if(channelDetailsInFlight.get(communityId)===request)channelDetailsInFlight.delete(communityId);});
  channelDetailsInFlight.set(communityId,request);return request;
 }
 function refreshCommunityChannelDetails(communityId){const cached=channelDetailsByCommunity.get(communityId);if(cached && cached.expires>Date.now())return;loadCommunityChannelDetails(communityId).catch(error=>console.warn('Не удалось загрузить темы каналов:',error));}
@@ -384,6 +384,7 @@ function updateChatHeader() {
   const community = communities.find(c => c.channels.includes(activeRoom.id));
   const topic=community ? channelDetailsByCommunity.get(community.id)?.topics.get(activeRoom.id) : '';
   if(topic) $('#chat-subtitle').textContent+=` · ${topic}`;
+  const slowmode=community ? channelDetailsByCommunity.get(community.id)?.slowmodes?.get(activeRoom.id) : 0;if(slowmode)$('#chat-subtitle').textContent+=` · Медленный режим: ${slowmode} сек.`;
   $('#chat-subtitle').title=topic || '';
   $('#community-channel-settings-open').classList.toggle('hidden',!canManageCommunityChannels(community));
   const blockedDirect = activeRoom.type === 'direct' && directPermission.roomId === activeRoom.id && !directPermission.allowed;
@@ -1182,7 +1183,7 @@ $('#community-channel-settings-open').addEventListener('click',async()=>{
  const button=$('#community-channel-settings-open'),room=activeRoom,community=communities.find(c=>c.channels.includes(room?.id)),uid=user?.id,epoch=mediaCacheEpoch;
  if(!room || !canManageCommunityChannels(community,uid) || button.disabled)return;setBusy(button,true);
  try{const topics=await loadCommunityChannelDetails(community.id,true);if(user?.id!==uid || mediaCacheEpoch!==epoch || activeRoom?.id!==room.id || !communities.some(c=>c.id===community.id && canManageCommunityChannels(c,uid) && c.channels.includes(room.id)))return;
-  channelSettingsContext={communityId:community.id,roomId:room.id,userId:uid,epoch:mediaCacheEpoch};$('#community-channel-settings-name').value=activeRoom.name || activeRoom.displayName;$('#community-channel-settings-topic').value=topics.get(room.id) || '';if(!$('#community-channel-settings-dialog').open)$('#community-channel-settings-dialog').showModal();
+  channelSettingsContext={communityId:community.id,roomId:room.id,userId:uid,epoch:mediaCacheEpoch};$('#community-channel-settings-name').value=activeRoom.name || activeRoom.displayName;$('#community-channel-settings-topic').value=topics.get(room.id) || '';$('#community-channel-settings-slowmode').value=String(channelDetailsByCommunity.get(community.id)?.slowmodes?.get(room.id) || 0);if(!$('#community-channel-settings-dialog').open)$('#community-channel-settings-dialog').showModal();
  }catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для настроек канала выполните актуальный setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}
 });
 $('#community-channel-settings-close').addEventListener('click',()=>$('#community-channel-settings-dialog').close());
@@ -1190,9 +1191,9 @@ $('#community-channel-settings-dialog').addEventListener('close',()=>{channelSet
 $('#community-channel-settings-form').addEventListener('submit',async e=>{
  e.preventDefault();const context=channelSettingsContext,button=e.submitter;if(!context || !button || button.disabled || user?.id!==context.userId || context.epoch!==mediaCacheEpoch)return;
  const community=communities.find(c=>c.id===context.communityId && canManageCommunityChannels(c,context.userId) && c.channels.includes(context.roomId));if(!community)return notify('Канал больше недоступен.');
- const name=$('#community-channel-settings-name').value.trim(),topic=$('#community-channel-settings-topic').value.trim();if(!name || name.length>80 || topic.length>200)return notify('Проверьте название и тему канала.');setBusy(button,true);
- try{const {error}=await client.rpc('update_community_channel_details',{p_community_id:context.communityId,p_room_id:context.roomId,p_name:name,p_topic:topic});if(error)throw error;if(user?.id!==context.userId || context.epoch!==mediaCacheEpoch)return;
-  const cached=channelDetailsByCommunity.get(context.communityId),topics=new Map(cached?.topics || []);topics.set(context.roomId,topic);channelDetailsByCommunity.set(context.communityId,{topics,expires:Date.now()+30000});
+ const name=$('#community-channel-settings-name').value.trim(),topic=$('#community-channel-settings-topic').value.trim(),slowmode=Number($('#community-channel-settings-slowmode').value);if(!name || name.length>80 || topic.length>200 || ![0,5,10,15,30,60,120,300,600,900,1800,3600,7200,21600].includes(slowmode))return notify('Проверьте настройки канала.');setBusy(button,true);
+ try{const {error}=await client.rpc('update_community_channel_settings',{p_community_id:context.communityId,p_room_id:context.roomId,p_name:name,p_topic:topic,p_slowmode_seconds:slowmode});if(error)throw error;if(user?.id!==context.userId || context.epoch!==mediaCacheEpoch)return;
+  const cached=channelDetailsByCommunity.get(context.communityId),topics=new Map(cached?.topics || []),slowmodes=new Map(cached?.slowmodes || []);topics.set(context.roomId,topic);slowmodes.set(context.roomId,slowmode);channelDetailsByCommunity.set(context.communityId,{topics,slowmodes,expires:Date.now()+30000});
   const room=rooms.find(r=>r.id===context.roomId);if(room){room.name=name;room.displayName=name;}if(activeRoom?.id===context.roomId){activeRoom.name=name;activeRoom.displayName=name;updateChatHeader();}if(channelSettingsContext===context && $('#community-channel-settings-dialog').open)$('#community-channel-settings-dialog').close();renderRooms();notify('Канал обновлён.');loadRooms().catch(console.error);
  }catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для настроек канала выполните актуальный setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}
 });
