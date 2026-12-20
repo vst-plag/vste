@@ -193,6 +193,8 @@ function renderRooms() {
   if (community) {
     $('#community-name').textContent = community.name;
     $('#community-description').textContent = community.description || ''; $('#community-description').classList.toggle('hidden', !community.description);
+    $('#community-banner').style.background=validColor(community.banner_color || '#59233c'); $('#community-banner').classList.remove('hidden');
+    const traits=Array.isArray(community.traits)?community.traits:[]; $('#community-traits').innerHTML=traits.map(t=>`<span>${escapeHTML(t)}</span>`).join(''); $('#community-traits').classList.toggle('hidden',!traits.length);
     $('#community-settings-open').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-voice').classList.toggle('hidden', community.owner_id !== user.id);
@@ -896,21 +898,38 @@ $('#delete-room').addEventListener('click', async () => {
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
-let settingsCommunityId = null, communityIconFile = null, communityRemoveIcon = false, communityIconPreview = null;
+let settingsCommunityId = null, communityIconFile = null, communityRemoveIcon = false, communityIconPreview = null, communityTraits = [];
 function clearCommunityIconPreview() { if (communityIconPreview) URL.revokeObjectURL(communityIconPreview); communityIconPreview = null; }
 function showCommunitySettingsPreview(c) {
   const preview = $('#community-settings-preview');
   preview.innerHTML = communityIconPreview ? `<img src="${escapeHTML(communityIconPreview)}" alt="">` : !communityRemoveIcon && c?.avatar_url ? `<img src="${escapeHTML(c.avatar_url)}" alt="">` : escapeHTML(initial($('#community-settings-name').value));
+  $('#community-preview-name').textContent=$('#community-settings-name').value.trim() || 'Название сообщества';
+  $('#community-preview-description').textContent=$('#community-settings-description').value.trim() || 'Описание сообщества';
+  $('#community-preview-banner').style.background=validColor($('#community-banner-color').value);
+  $('#community-preview-traits').innerHTML=communityTraits.map(t=>`<span>${escapeHTML(t)}</span>`).join('');
+  $('#community-traits-editor').innerHTML=communityTraits.map((t,i)=>`<button type="button" data-trait-index="${i}" title="Удалить особенность">${escapeHTML(t)} ×</button>`).join('');
+  $('#community-trait-add').disabled=communityTraits.length>=5;
+  document.querySelectorAll('[data-banner-color]').forEach(b=>b.classList.toggle('active',b.dataset.bannerColor.toLowerCase()===$('#community-banner-color').value.toLowerCase()));
 }
 $('#community-settings-open').addEventListener('click', () => {
   const c = communities.find(x => x.id === selectedCommunityId); if (!c || c.owner_id !== user.id) return;
   settingsCommunityId = c.id; communityIconFile = null; communityRemoveIcon = false; clearCommunityIconPreview();
   $('#community-settings-name').value = c.name; $('#community-settings-description').value = c.description || ''; $('#community-settings-icon').value = '';
+  $('#community-banner-color').value = validColor(c.banner_color || '#59233c'); communityTraits=Array.isArray(c.traits)?c.traits.slice(0,5):[]; $('#community-trait-input').value=''; showCommunitySettingsTab('profile');
   showCommunitySettingsPreview(c); $('#community-settings-dialog').showModal();
 });
 $('#community-settings-close').addEventListener('click', () => $('#community-settings-dialog').close());
 $('#community-settings-dialog').addEventListener('close', () => { clearCommunityIconPreview(); communityIconFile = null; settingsCommunityId = null; });
-$('#community-settings-name').addEventListener('input', () => showCommunitySettingsPreview(communities.find(c => c.id === settingsCommunityId)));
+for (const selector of ['#community-settings-name','#community-settings-description','#community-banner-color']) $(selector).addEventListener('input', () => showCommunitySettingsPreview(communities.find(c => c.id === settingsCommunityId)));
+document.querySelectorAll('[data-banner-color]').forEach(button=>button.addEventListener('click',()=>{$('#community-banner-color').value=button.dataset.bannerColor;showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));}));
+$('#community-trait-add').addEventListener('click',()=>{const input=$('#community-trait-input'),value=input.value.trim();if(!value)return;if(communityTraits.length>=5)return notify('Можно добавить не более пяти особенностей.');if(communityTraits.some(t=>t.toLocaleLowerCase()===value.toLocaleLowerCase()))return notify('Такая особенность уже добавлена.');communityTraits.push(value);input.value='';showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
+$('#community-trait-input').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('#community-trait-add').click();}});
+$('#community-traits-editor').addEventListener('click',e=>{const button=e.target.closest('[data-trait-index]');if(!button)return;const index=Number(button.dataset.traitIndex);if(Number.isInteger(index)&&index>=0&&index<communityTraits.length){communityTraits.splice(index,1);showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));}});
+function showCommunitySettingsTab(tab){for(const [name,id] of [['profile','#community-settings-form'],['members','#community-settings-members'],['invites','#community-settings-invites'],['delete','#community-settings-delete']])$(id).classList.toggle('hidden',name!==tab);document.querySelectorAll('[data-community-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.communitySettingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.communitySettingsTab===tab));});$('#community-settings-title').textContent=({profile:'Профиль сообщества',members:'Участники и роли',invites:'Приглашения',delete:'Удаление сообщества'})[tab];}
+document.querySelectorAll('[data-community-settings-tab]').forEach(b=>b.addEventListener('click',()=>showCommunitySettingsTab(b.dataset.communitySettingsTab)));
+function leaveCommunitySettingsFor(target){if(!settingsCommunityId || selectedCommunityId!==settingsCommunityId)return;if(!window.confirm('Перейти? Несохранённые изменения профиля будут потеряны.'))return;$('#community-settings-dialog').close();$(target).click();}
+$('#community-settings-members-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-members-open'));
+$('#community-settings-invite-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-copy-invite'));
 $('#community-settings-icon').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type) || file.size > 3 * 1024 * 1024) { e.target.value = ''; return notify('Выберите JPG, PNG, WebP или GIF размером до 3 МБ.'); }
@@ -929,13 +948,13 @@ $('#community-settings-form').addEventListener('submit', async e => {
       const result = await client.storage.from('profile-avatars').upload(uploaded, file, {contentType:file.type,upsert:false});
       if (result.error) { uploaded = null; throw result.error; } path = uploaded;
     }
-    const {error} = await client.rpc('update_community_settings', {p_community_id:id,p_name:name,p_description:description,p_avatar_path:path});
+    const {error} = await client.rpc('update_community_profile', {p_community_id:id,p_name:name,p_description:description,p_avatar_path:path,p_banner_color:$('#community-banner-color').value,p_traits:communityTraits});
     if (error) throw error; saved = true;
     if (settingsCommunityId === id && $('#community-settings-dialog').open) $('#community-settings-dialog').close();
     await loadRooms(); notify('Настройки сообщества сохранены.');
   } catch (error) {
     if (uploaded && !saved) client.storage.from('profile-avatars').remove([uploaded]).catch(console.error);
-    fail(error);
+    if (['PGRST202','42883'].includes(error.code)) notify('Для новых настроек выполните обновлённый setup_all.sql в Supabase.'); else fail(error);
   } finally { setBusy(button, false); }
 });
 $('#delete-community').addEventListener('click', async () => {
