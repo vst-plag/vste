@@ -196,3 +196,11 @@ label input,label select{background:#211c20;border-color:#40333b}label input:foc
 @media(max-width:700px){.delete-room-label{display:none}.emoji-picker{right:14px;grid-template-columns:repeat(7,1fr)}.chat-heading{min-width:0}.message-actions{width:auto}}
 .chat-header #delete-room{display:flex;align-items:center;justify-content:center;padding:0 8px;flex-shrink:0}
 @media(max-width:700px){.chat-header{gap:5px}.chat-header #delete-room{padding:0}.chat-heading strong,.chat-heading small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+/* Прокручивается только история, а не вся сетка с шапкой и полем ввода. */
+.app{grid-template-rows:minmax(0,1fr)}
+.conversation,.chat{min-height:0;min-width:0}
+.chat{height:100%;overflow:hidden}
+.messages{min-height:0;flex:1 1 0;overflow-y:auto}
+.chat-header,.composer-area{flex-shrink:0}
+.message-actions .delete-message{color:#ff9db4}
+.message-actions .delete-message:hover{background:#72283f;color:#fff}

@@ -702,6 +702,15 @@ begin
   update public.messages set content=trim(p_content),edited_at=now() where id=p_message_id and sender_id=auth.uid() and public.can_send_message(room_id);
   if not found then raise exception 'Редактировать можно только свои сообщения в доступном чате'; end if;
 end $$;
+-- Каждый участник может удалить только собственное сообщение для всех в доступной комнате.
+create or replace function public.delete_own_message(p_message_id uuid) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null then raise exception 'Требуется авторизация'; end if;
+  delete from public.messages where id=p_message_id and sender_id=auth.uid() and public.is_room_member(room_id);
+  if not found then raise exception 'Сообщение не найдено или нет доступа'; end if;
+end $$;
+revoke all on function public.delete_own_message(uuid) from public,anon;
+grant execute on function public.delete_own_message(uuid) to authenticated;
 create or replace function public.toggle_message_reaction(p_message_id uuid,p_emoji text) returns boolean language plpgsql security definer set search_path=public as $$
 declare v_added boolean;
 begin

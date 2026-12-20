@@ -114,6 +114,7 @@ function subscribe() {
       if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail);
     })
     .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, payload => { if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail); scheduleRefresh(); })
+    .on('postgres_changes', {event:'DELETE', schema:'public', table:'messages'}, payload => { if (activeRoom && (!payload.old?.id || currentMessages.some(m => m.id === payload.old.id))) loadMessages(activeRoom.id).catch(fail); scheduleRefresh(); })
     .on('postgres_changes', {event:'*', schema:'public', table:'room_members'}, () => scheduleRefresh())
     .subscribe(status => {
       if (status === 'SUBSCRIBED') { scheduleRefresh(); if (activeRoom) loadMessages(activeRoom.id).catch(fail); }
@@ -408,7 +409,7 @@ async function loadMessages(roomId) {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
-    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
@@ -599,6 +600,19 @@ $('#messages').addEventListener('click', async e => {
   if (button.dataset.messageAction === 'reaction') return toggleReactionInstant(roomId,message.id,button.dataset.emoji);
   let result;
   try {
+    if (button.dataset.messageAction === 'delete') {
+      if (message.sender_id !== user.id || button.disabled) return;
+      if (!window.confirm('Удалить сообщение для всех? Это нельзя отменить.' + (message.file_path ? ' Сам файл останется в хранилище и потребует отдельной очистки.' : ''))) return;
+      button.disabled = true;
+      try {
+        result = await client.rpc('delete_own_message',{p_message_id:message.id});
+        if (result.error) throw result.error;
+        if (replyMessage?.id === message.id && replyMessage.roomId === roomId) clearReply();
+        if (activeRoom?.id === roomId) await loadMessages(roomId);
+        await loadRooms();
+      } finally { button.disabled = false; }
+      return;
+    }
     if (button.dataset.messageAction === 'edit') {
       if (message.sender_id !== user.id) return;
       const content = window.prompt('Изменить сообщение:', message.content); if (content === null || content.trim() === message.content) return;
