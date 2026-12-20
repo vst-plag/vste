@@ -1058,8 +1058,29 @@ async function showCommunityMembers(id) {
     const banButton = member.id !== user.id && !isOwner && (owner || (actor?.role === 'admin' && !isAdmin)) ? `<button type="button" class="member-action danger" data-community-action="ban" data-id="${escapeHTML(member.id)}">Заблокировать</button>` : '';
     return `<div class="member-row"><span class="avatar" style="background:${avatarColor(member.avatar_color)}">${avatarContents(member,member.name)}</span><div class="member-info"><strong>${escapeHTML(member.name || 'Участник')}</strong><small>${role}${member.username ? ' · @' + escapeHTML(member.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}${banButton}</div></div>`;
   }).join('');
+  await showCustomCommunityRoles(id,owner);
+  if (membersCommunityId !== id || !$('#community-members-dialog').open) return;
   const canModerate=owner || actor?.role==='admin'; $('#community-moderation').classList.toggle('hidden',!canModerate); if(canModerate) await showCommunityModeration(id);
 }
+async function showCustomCommunityRoles(id,owner){
+ const {data,error}=await client.rpc('list_community_custom_roles',{p_community_id:id});
+ if(membersCommunityId!==id || !$('#community-members-dialog').open)return;
+ $('#community-custom-roles-owner').classList.toggle('hidden',!owner || !!error);
+ if(error){$('#community-custom-roles-content').textContent='Не удалось загрузить роли. Выполните актуальный setup_all.sql.';return;}
+ const roles=Array.isArray(data?.roles)?data.roles:[], assignments=Array.isArray(data?.assignments)?data.assignments:[];
+ $('#community-custom-roles-content').innerHTML=roles.map(r=>`<div class="moderation-row"><span class="custom-role-chip" style="border-color:${validColor(r.color)};color:${validColor(r.color)}">${escapeHTML(r.name)}</span>${owner ? `<button type="button" class="member-action danger" data-delete-custom-role="${escapeHTML(r.id)}">Удалить роль</button>` : ''}</div>`).join('') || '<p class="modal-hint">Пользовательских ролей пока нет.</p>';
+ const memberSelect=$('#community-role-member'),roleSelect=$('#community-role-select'),prevMember=memberSelect.value,prevRole=roleSelect.value;
+ memberSelect.innerHTML=communityMembers.map(m=>`<option value="${escapeHTML(m.id)}">${escapeHTML(m.name || 'Участник')}</option>`).join('');
+ roleSelect.innerHTML=roles.map(r=>`<option value="${escapeHTML(r.id)}">${escapeHTML(r.name)}</option>`).join('');
+ if([...memberSelect.options].some(x=>x.value===prevMember))memberSelect.value=prevMember;if([...roleSelect.options].some(x=>x.value===prevRole))roleSelect.value=prevRole;
+ // Отображаем назначения отдельно: метки видны всем участникам, действия — только владельцу.
+ const byId=new Map(roles.map(r=>[r.id,r]));
+ for(const a of assignments){const role=byId.get(a.role_id),member=communityMembers.find(m=>m.id===a.user_id);if(!role || !member)continue;const row=document.createElement('div');row.className='custom-role-assignment';const label=document.createElement('span');label.textContent=`${member.name || 'Участник'} — ${role.name}`;label.style.color=validColor(role.color);row.append(label);if(owner){const btn=document.createElement('button');btn.type='button';btn.className='member-action';btn.dataset.unassignRole=role.id;btn.dataset.userId=member.id;btn.textContent='Снять';row.append(btn);}$('#community-custom-roles-content').append(row);}
+}
+async function updateCustomRole(id,button,action,args){if(!id || button.disabled)return;setBusy(button,true);try{const {error}=await client.rpc(action,args);if(error)throw error;if(membersCommunityId===id)await showCommunityMembers(id);notify('Роли обновлены.');return true;}catch(error){if(error.code==='23505')notify('Роль с таким названием уже существует.');else fail(error);}finally{setBusy(button,false);}}
+$('#community-role-create').addEventListener('submit',async e=>{e.preventDefault();const id=membersCommunityId,button=e.currentTarget.querySelector('button');if(!id)return;const name=$('#community-role-name').value.trim();if(!name)return;if(await updateCustomRole(id,button,'create_community_custom_role',{p_community_id:id,p_name:name,p_color:$('#community-role-color').value}) && membersCommunityId===id)$('#community-role-name').value='';});
+$('#community-role-assign').addEventListener('submit',async e=>{e.preventDefault();const id=membersCommunityId,button=e.currentTarget.querySelector('button'),role=$('#community-role-select').value,member=$('#community-role-member').value;if(!id||!role||!member)return;await updateCustomRole(id,button,'set_community_custom_role',{p_community_id:id,p_role_id:role,p_user_id:member,p_assigned:true});});
+$('#community-custom-roles-content').addEventListener('click',async e=>{const button=e.target.closest('[data-delete-custom-role],[data-unassign-role]'),id=membersCommunityId;if(!button || !id)return;if(button.dataset.deleteCustomRole){if(!confirm('Удалить роль у всех участников?'))return;await updateCustomRole(id,button,'delete_community_custom_role',{p_community_id:id,p_role_id:button.dataset.deleteCustomRole});}else if(button.dataset.unassignRole)await updateCustomRole(id,button,'set_community_custom_role',{p_community_id:id,p_role_id:button.dataset.unassignRole,p_user_id:button.dataset.userId,p_assigned:false});});
 async function showCommunityModeration(id){
  const {data,error}=await client.rpc('list_community_moderation',{p_community_id:id}); if(membersCommunityId!==id || !$('#community-members-dialog').open)return; if(error){$('#community-ban-list').textContent='Не удалось загрузить блокировки. Выполните актуальный setup_all.sql.';$('#community-moderation-log').textContent='';return;}
  $('#community-ban-list').innerHTML=(data.bans||[]).map(b=>`<div class="moderation-row"><span><strong>${escapeHTML(b.name || 'Участник')}</strong>${b.reason ? `<small>${escapeHTML(b.reason)}</small>` : ''}</span><button type="button" class="member-action" data-unban-id="${escapeHTML(b.id)}">Разблокировать</button></div>`).join('') || '<p class="modal-hint">Нет блокировок.</p>';
@@ -1069,7 +1090,7 @@ $('#community-moderation-refresh').addEventListener('click',()=>{if(membersCommu
 $('#community-ban-list').addEventListener('click',async e=>{const button=e.target.closest('[data-unban-id]'),id=membersCommunityId;if(!button||!id||button.disabled)return;if(!confirm('Разблокировать пользователя? Повторное вступление возможно по приглашению.'))return;setBusy(button,true);try{const {error}=await client.rpc('moderate_community_ban',{p_community_id:id,p_user_id:button.dataset.unbanId,p_ban:false,p_reason:''});if(error)throw error;await showCommunityModeration(id);notify('Пользователь разблокирован.');}catch(error){fail(error);}finally{setBusy(button,false);}});
 $('#community-members-open').addEventListener('click', () => {
   if (!selectedCommunityId) return; membersCommunityId = selectedCommunityId;
-  $('#community-members-list').textContent = 'Загрузка...'; $('#community-members-dialog').showModal(); showCommunityMembers(membersCommunityId).catch(fail);
+  $('#community-members-list').textContent = 'Загрузка...'; $('#community-custom-roles-content').textContent='Загрузка...'; $('#community-custom-roles-owner').classList.add('hidden'); $('#community-role-create').reset(); $('#community-moderation').classList.add('hidden'); $('#community-members-dialog').showModal(); showCommunityMembers(membersCommunityId).catch(fail);
 });
 $('#community-members-close').addEventListener('click', () => $('#community-members-dialog').close());
 $('#community-members-dialog').addEventListener('close', () => { membersCommunityId = null; communityMembers = []; });
