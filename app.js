@@ -146,6 +146,7 @@ function resetSession() {
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
+  if ($('#community-timeout-dialog').open) $('#community-timeout-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
   if ($('#notification-scope-dialog').open) $('#notification-scope-dialog').close();
   if ($('#community-channel-settings-dialog').open) $('#community-channel-settings-dialog').close();
@@ -412,7 +413,8 @@ function updateChatHeader() {
   $('#community-channel-settings-open').classList.toggle('hidden',!canManageCommunityChannels(community));
   $('#community-pins-open').classList.toggle('hidden',!community);
   const blockedDirect = activeRoom.type === 'direct' && directPermission.roomId === activeRoom.id && !directPermission.allowed;
-  const canWrite = !blockedDirect && (!!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin');
+  const timeoutUntil=community?.timeout_until && Date.parse(community.timeout_until)>Date.now() ? new Date(community.timeout_until) : null;
+  const canWrite = !blockedDirect && !timeoutUntil && (!!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin');
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel' || !!community);
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
   const canDelete = activeRoom.type === 'direct' || (activeRoom.type === 'group' && activeRoom.created_by === user.id) || (!!community && canManageCommunityChannels(community));
@@ -420,7 +422,7 @@ function updateChatHeader() {
   $('#delete-room').title = community ? 'Удалить канал для всех' : 'Удалить переписку для всех';
   $('#delete-room').setAttribute('aria-label', $('#delete-room').title);
   $('#audio-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type));
-  $('#channel-notice').textContent = blockedDirect ? 'Личное общение недоступно. История переписки сохранена.' : 'В этом канале публиковать сообщения могут создатель и администраторы.';
+  $('#channel-notice').textContent = blockedDirect ? 'Личное общение недоступно. История переписки сохранена.' : timeoutUntil ? `Общение в этом сообществе ограничено до ${timeoutUntil.toLocaleString()}. История сохранена.` : 'В этом канале публиковать сообщения могут создатель и администраторы.';
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
@@ -1413,17 +1415,16 @@ $('#community-members-open').addEventListener('click', () => {
   $('#community-members-list').textContent = 'Загрузка...'; $('#community-custom-roles-content').textContent='Загрузка...'; $('#community-custom-roles-owner').classList.add('hidden'); $('#community-role-create').reset(); $('#community-moderation').classList.add('hidden'); $('#community-members-dialog').showModal(); showCommunityMembers(membersCommunityId).catch(fail);
 });
 $('#community-members-close').addEventListener('click', () => $('#community-members-dialog').close());
-$('#community-members-dialog').addEventListener('close', () => { membersCommunityId = null; communityMembers = []; });
+$('#community-members-dialog').addEventListener('close', () => { if($('#community-timeout-dialog').open)$('#community-timeout-dialog').close(); membersCommunityId = null; communityMembers = []; });
 $('#community-members-list').addEventListener('click', async e => {
   const button = e.target.closest('[data-community-action]'), id = membersCommunityId; if (!button || !id) return;
   const member = communityMembers.find(m => m.id === button.dataset.id); if (!member) return;
   const remove = button.dataset.communityAction === 'remove', ban=button.dataset.communityAction === 'ban';
   if(button.dataset.communityAction === 'timeout') {
-    const choice=window.prompt('Ограничить общение: 1 — 1 минута, 2 — 5 минут, 3 — 10 минут, 4 — 1 час, 5 — 1 день, 6 — 1 неделя, 7 — 4 недели, 0 — снять ограничение.',member.timeout_until ? '0' : '3');
-    if(choice===null)return; const durations={'0':0,'1':60,'2':300,'3':600,'4':3600,'5':86400,'6':604800,'7':2419200};
-    if(!Object.hasOwn(durations,choice.trim()))return notify('Выберите число от 0 до 7.');
-    let reason=window.prompt('Причина (необязательно, до 200 символов):','');if(reason===null)return;reason=reason.trim();if(reason.length>200)return notify('Причина — не более 200 символов.');
-    setBusy(button,true);try{const {error}=await client.rpc('set_community_timeout',{p_community_id:id,p_user_id:member.id,p_duration_seconds:durations[choice.trim()],p_reason:reason});if(error)throw error;if(membersCommunityId===id)await showCommunityMembers(id);notify('Ограничение обновлено.');}catch(error){if(['PGRST202','42883'].includes(error.code))notify('Обновите базу: выполните актуальный setup_all.sql.');else fail(error);}finally{setBusy(button,false);}return;
+    timeoutContext={communityId:id,memberId:member.id,userId:user?.id,epoch:mediaCacheEpoch};
+    $('#community-timeout-member').textContent=`Участник: ${member.name || 'Участник'}${member.timeout_until ? ' · ограничение до '+new Date(member.timeout_until).toLocaleString() : ''}`;
+    $('#community-timeout-duration').value=member.timeout_until ? '0' : '600';$('#community-timeout-reason').value='';
+    if(!$('#community-timeout-dialog').open)$('#community-timeout-dialog').showModal();return;
   }
 
   let reason=''; if(ban){reason=window.prompt(`Причина блокировки ${member.name || 'участника'} (необязательно, до 200 символов):`,'');if(reason===null)return;reason=reason.trim();if(reason.length>200)return notify('Причина — не более 200 символов.');if(!window.confirm('Заблокировать участника и удалить его из всех каналов сообщества? Сообщения сохранятся.'))return;}
@@ -1435,6 +1436,21 @@ $('#community-members-list').addEventListener('click', async e => {
     if (membersCommunityId === id) await showCommunityMembers(id);
     await loadRooms(); notify(ban ? 'Участник заблокирован.' : remove ? 'Участник удалён.' : 'Роль изменена.');
   } catch (error) { fail(error); } finally { setBusy(button,false); }
+});
+
+let timeoutContext=null;
+$('#community-timeout-close').addEventListener('click',()=>$('#community-timeout-dialog').close());
+$('#community-timeout-dialog').addEventListener('close',()=>{timeoutContext=null;$('#community-timeout-reason').value='';});
+$('#community-timeout-form').addEventListener('submit',async e=>{
+ e.preventDefault();const context=timeoutContext,button=e.submitter;if(!context || !button || button.disabled || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || membersCommunityId!==context.communityId || !$('#community-members-dialog').open)return;
+ const duration=Number($('#community-timeout-duration').value),reason=$('#community-timeout-reason').value.trim();if(![0,60,300,600,3600,86400,604800,2419200].includes(duration) || reason.length>200)return notify('Проверьте срок и причину.');
+ setBusy(button,true);try{
+  const {error}=await client.rpc('set_community_timeout',{p_community_id:context.communityId,p_user_id:context.memberId,p_duration_seconds:duration,p_reason:reason});if(error)throw error;
+  if(user?.id!==context.userId || mediaCacheEpoch!==context.epoch)return;
+  if(timeoutContext===context && $('#community-timeout-dialog').open)$('#community-timeout-dialog').close();
+  if(membersCommunityId===context.communityId && $('#community-members-dialog').open)await showCommunityMembers(context.communityId);
+  notify(duration ? 'Общение участника ограничено.' : 'Ограничение снято.');
+ }catch(error){if(user?.id!==context.userId || mediaCacheEpoch!==context.epoch)return;if(['PGRST202','42883'].includes(error.code))notify('Обновите базу: выполните актуальный setup_all.sql.');else fail(error);}finally{setBusy(button,false);}
 });
 
 // Список участников голосовых каналов обновляется вместе с комнатами, без подключения к ним.
