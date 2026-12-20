@@ -11,7 +11,23 @@ const themeColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#ad
 // Не меняем сохранённые пользователем цвета, но старый цвет по умолчанию заменяем бордовым.
 const avatarColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#59233c' : validColor(value);
 const usernameLabel = (value) => value ? '@' + value : 'Имя пользователя не задано';
-const avatarCache = new Map();
+const avatarCache = new Map(), avatarInFlight = new Map();
+const attachmentCache = new Map(), attachmentInFlight = new Map();
+let mediaCacheEpoch = 0;
+async function cachedSignedUrl(bucket, path, cache, inFlight) {
+  const cached = cache.get(path); if (cached && cached.until > Date.now()) return cached.url;
+  if (inFlight.has(path)) return inFlight.get(path);
+  const epoch = mediaCacheEpoch, storage = client.storage.from(bucket);
+  const request = Promise.resolve().then(async () => {
+    const {data,error} = await storage.createSignedUrl(path,3600);
+    if (error || !data?.signedUrl) return null;
+    if (epoch === mediaCacheEpoch) cache.set(path,{url:data.signedUrl,until:Date.now()+50*60*1000});
+    return data.signedUrl;
+  }).catch(error => { console.warn('Не удалось загрузить файл:',error); return null; }).finally(() => {
+    if (inFlight.get(path) === request) inFlight.delete(path);
+  });
+  inFlight.set(path,request); return request;
+}
 // Фрагмент ссылки не отправляется серверу сайта; сохраняем его до входа в аккаунт.
 let pendingCommunityInvite = null;
 try {
@@ -23,11 +39,10 @@ try {
 } catch (_) {}
 async function resolveAvatar(person) {
   if (!person?.avatar_path) return;
-  const cached = avatarCache.get(person.avatar_path);
-  if (cached && cached.until > Date.now()) { person.avatar_url = cached.url; return; }
-  const {data, error} = await client.storage.from('profile-avatars').createSignedUrl(person.avatar_path, 3600);
-  if (!error && data?.signedUrl) { person.avatar_url = data.signedUrl; avatarCache.set(person.avatar_path, {url:data.signedUrl, until:Date.now() + 50 * 60 * 1000}); }
+  const url = await cachedSignedUrl('profile-avatars',person.avatar_path,avatarCache,avatarInFlight);
+  if (url) person.avatar_url = url;
 }
+
 function avatarContents(person, name) {
   return person?.avatar_url ? `<img src="${escapeHTML(person.avatar_url)}" alt="" loading="lazy">` : escapeHTML(initial(name));
 }
@@ -37,7 +52,7 @@ const formatTime = (date) => {
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
-let currentMessages = [], replyMessage = null, messageLoadVersion = 0, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
+let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
 function fail(error) { console.error(error); notify(error?.message || 'Что-то пошло не так. Попробуйте ещё раз.'); }
@@ -65,7 +80,9 @@ async function startSession(currentUser) {
   user = currentUser;
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
-  profile = data; await resolveAvatar(profile); applyProfile();
+  profile = data; applyProfile();
+  const sessionProfile = profile;
+  resolveAvatar(sessionProfile).then(() => { if (profile === sessionProfile && user?.id === currentUser.id) applyProfile(); }).catch(console.error);
   showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
   if (pendingCommunityInvite) await acceptCommunityInvite();
   clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) { loadRooms().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
@@ -80,7 +97,7 @@ function resetSession() {
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
-  avatarCache.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -100,23 +117,34 @@ function subscribe() {
     });
 }
 function scheduleRefresh() { clearTimeout(refreshTimer); refreshTimer = setTimeout(() => loadRooms().catch(fail), 250); }
+async function loadRoomsWithLatest() {
+  const columns = 'id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname,username,avatar_color,avatar_path))';
+  const result = await client.from('rooms').select(columns + ',last_message:messages!messages_room_id_fkey(content,created_at,sender_id)')
+    .order('created_at',{ascending:false}).order('created_at',{ascending:false,referencedTable:'last_message'}).limit(1,{referencedTable:'last_message'});
+  if (!result.error) {
+    return {data:result.data,latest:result.data.map(r => Array.isArray(r.last_message) ? (r.last_message[0] || null) : (r.last_message || null))};
+  }
+  // Например, если имя внешнего ключа изменено в существующем проекте.
+  const fallback = await client.from('rooms').select(columns).order('created_at',{ascending:false});
+  if (fallback.error) throw fallback.error;
+  const latest = await Promise.all(fallback.data.map(async room => {
+    const message = await client.from('messages').select('content,created_at,sender_id').eq('room_id',room.id).order('created_at',{ascending:false}).limit(1).maybeSingle();
+    if (message.error) throw message.error; return message.data;
+  }));
+  return {data:fallback.data,latest};
+}
 async function loadRooms() {
   if (!user) return;
   const uid = user.id, version = ++loadVersion;
-  const {data, error} = await client.from('rooms').select('id,name,type,created_by,created_at,room_members(user_id,role,profiles(id,nickname,username,avatar_color,avatar_path))').order('created_at', {ascending:false});
-  if (error) throw error;
-  const communityResult = await client.rpc('list_my_communities');
+  // Одним запросом получаем комнаты и последнее сообщение каждой из них.
+  // Для старой/изменённой схемы сохраняем прежний способ с отдельными запросами.
+  const [roomResult, communityResult] = await Promise.all([
+    loadRoomsWithLatest(), client.rpc('list_my_communities')
+  ]);
   if (communityResult.error && !['PGRST202','42883'].includes(communityResult.error.code)) throw communityResult.error;
   const loadedCommunities = communityResult.error ? [] : (communityResult.data || []);
-  await Promise.all(loadedCommunities.map(resolveAvatar));
-  await Promise.all(data.flatMap(r => r.room_members.map(m => resolveAvatar(m.profiles))));
-  const ids = data.map(r => r.id);
-  // Последние сообщения загружаются отдельно: RLS ограничивает выборку доступными комнатами.
-  const latest = await Promise.all(ids.map(async id => {
-    const result = await client.from('messages').select('content,created_at,sender_id').eq('room_id', id).order('created_at', {ascending:false}).limit(1).maybeSingle();
-    if (result.error) throw result.error;
-    return result.data;
-  }));
+  const data = roomResult.data, latest = roomResult.latest;
+  await Promise.all([...loadedCommunities, ...data.flatMap(r => r.room_members.map(m => m.profiles))].map(resolveAvatar));
   if (!user || user.id !== uid || version !== loadVersion) return;
   communities = loadedCommunities; communityAvailable = !communityResult.error;
   if (selectedCommunityId && !communities.some(c => c.id === selectedCommunityId)) selectedCommunityId = null;
@@ -217,7 +245,7 @@ async function openRoom(id) {
   if (activeRoom?.id !== id) clearReply();
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
-  updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
+  lastMessageRender = null; updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
   syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
   await loadMessages(id);
@@ -225,7 +253,7 @@ async function openRoom(id) {
 function subscribeReactions() {
   if (reactionChannel || !client || !user) return;
   reactionChannel = client.channel('message-reactions-' + user.id)
-    .on('postgres_changes', {event:'*',schema:'public',table:'message_reactions'}, () => { if (activeRoom) loadMessages(activeRoom.id).catch(console.error); }).subscribe();
+    .on('postgres_changes', {event:'*',schema:'public',table:'message_reactions'}, payload => { const id = payload.new?.message_id || payload.old?.message_id; if (activeRoom && (!id || currentMessages.some(m => m.id === id))) loadMessages(activeRoom.id).catch(console.error); }).subscribe();
 }
 async function loadReactionRows(messages) {
   const rows = [];
@@ -249,25 +277,30 @@ async function loadMessages(roomId) {
   const data = result.data;
   if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
   const authors = new Map(data.filter(m => m.profiles?.avatar_path).map(m => [m.profiles.avatar_path,m.profiles]));
-  await Promise.all([...authors.values()].map(resolveAvatar));
-  for (const m of data) if (m.profiles?.avatar_path) m.profiles.avatar_url = authors.get(m.profiles.avatar_path)?.avatar_url;
-  const [attachments, reactionResult] = await Promise.all([
-    Promise.all(data.map(async m => { if (!m.file_path) return null; const {data: signed, error} = await client.storage.from('chat-files').createSignedUrl(m.file_path, 3600); return error ? null : signed.signedUrl; })),
+  const [, attachments, reactionResult] = await Promise.all([
+    Promise.all([...authors.values()].map(resolveAvatar)),
+    Promise.all(data.map(m => m.file_path ? cachedSignedUrl('chat-files',m.file_path,attachmentCache,attachmentInFlight) : null)),
     features && data.length ? loadReactionRows(data) : Promise.resolve({data:[]})
   ]);
+  for (const m of data) if (m.profiles?.avatar_path) m.profiles.avatar_url = authors.get(m.profiles.avatar_path)?.avatar_url;
   if (reactionResult.error) { console.warn(reactionResult.error); features = false; }
   if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
   currentMessages = data; messageFeaturesAvailable = features; if (features && data.length) subscribeReactions();
-  const reactions = reactionResult.data || [], byId = new Map(data.map(m => [m.id,m]));
+  const reactions = (reactionResult.data || []).slice().sort((a,b) => `${a.message_id}:${a.emoji}:${a.user_id}`.localeCompare(`${b.message_id}:${b.emoji}:${b.user_id}`));
+  const byId = new Map(data.map(m => [m.id,m])), reactionByMessage = new Map();
+  for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
+  const renderKey = JSON.stringify([roomId,data,attachments,reactions,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color]);
+  if (lastMessageRender === renderKey) return;
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   container.innerHTML = data.length ? data.map((m, index) => {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
-    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = reactions.filter(r => r.message_id === m.id && r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}">${emoji} ${items.length}</button>` : ''; }).join('');
+    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}">${emoji} ${items.length}</button>` : ''; }).join('');
     const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+  lastMessageRender = renderKey;
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }
 
