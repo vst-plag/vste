@@ -53,6 +53,24 @@ create or replace function public.list_my_communities() returns jsonb language s
  from public.communities c join public.community_members m on m.community_id=c.id where m.user_id=auth.uid();
 $$;
 
+-- Управляющие сообщениями, как и другие модераторы, не ограничиваются медленным режимом.
+create or replace function public.enforce_community_slowmode() returns trigger language plpgsql security definer set search_path=public as $$
+declare v_community uuid;v_seconds integer;v_last timestamptz;v_role text;
+begin
+ -- Авторизация отправки остаётся за RLS; не раскрываем сведения о чужом ограничении.
+ if auth.uid() is null or auth.uid() is distinct from new.sender_id then return new;end if;
+ select community_id,slowmode_seconds into v_community,v_seconds from public.community_channels where room_id=new.room_id for share;
+ if v_community is null or v_seconds=0 or not public.can_send_message(new.room_id) then return new;end if;
+ select role into v_role from public.community_members where community_id=v_community and user_id=auth.uid();
+ if v_role='admin' or public.community_channel_manager(v_community,auth.uid()) or public.community_custom_moderator(v_community,auth.uid()) or public.community_message_manager(v_community,auth.uid()) then return new;end if;
+ insert into public.community_slowmode_activity(room_id,user_id,last_sent_at) values(new.room_id,auth.uid(),clock_timestamp())
+ on conflict(room_id,user_id) do update set last_sent_at=clock_timestamp()
+ where public.community_slowmode_activity.last_sent_at + make_interval(secs=>v_seconds) <= clock_timestamp()
+ returning last_sent_at into v_last;
+ if v_last is null then raise exception 'Медленный режим: подождите перед следующим сообщением';end if;
+ return new;
+end $$;
+revoke all on function public.enforce_community_slowmode() from public,anon,authenticated;
 revoke all on function public.list_community_custom_roles(uuid),public.list_my_communities() from public,anon,authenticated;
 grant execute on function public.list_community_custom_roles(uuid),public.list_my_communities() to authenticated;
 commit;
