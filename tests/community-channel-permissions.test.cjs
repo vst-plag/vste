@@ -6,7 +6,7 @@ const helper=ctx.canManageCommunityChannels;
 assert(helper({owner_id:'manager'}));assert(helper({owner_id:'owner',can_manage_channels:true}));
 assert(!helper({owner_id:'owner',can_manage_channels:false}));assert(!helper({owner_id:'owner',can_manage_channels:'true'}));
 assert(!helper({owner_id:'manager'},'other'));assert(!helper(null));ctx.user=null;assert(!helper({owner_id:'manager'},'manager'));
-assert(src.includes("['invite','settings'].includes(action)&&c.owner_id!==user.id"));
+assert(src.includes("action==='settings'&&c.owner_id!==user.id"));
 assert(src.includes("['channel','voice'].includes(action)&&!canManageCommunityChannels(c)"));
 assert(src.includes('data-channel-permission='));assert(src.includes("'set_custom_role_channel_management'"));
 assert(src.includes('communityDialogContext={userId:user?.id,epoch:mediaCacheEpoch,communityId:selectedCommunityId}'));

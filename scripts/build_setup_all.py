@@ -33,6 +33,7 @@ parts = [
     'upgrade_community_voice_settings.sql',
     'upgrade_community_invite_management.sql',
     'upgrade_community_channel_permissions.sql',
+    'upgrade_community_invite_permissions.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.
