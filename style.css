@@ -272,3 +272,5 @@ body.member-panel-narrow .community-side-members{width:195px}body.member-panel-n
 .composer textarea#message-input{flex:1;min-width:0;min-height:38px;max-height:160px;resize:none;overflow-y:auto;background:transparent;border:0;outline:none;padding:10px;color:var(--text);font:inherit;font-size:12px;line-height:18px}.composer textarea#message-input::placeholder{color:#8e7e88}.composer{align-items:flex-end}
 
 .message .quoted-line{color:#bdaab5;font-style:italic}
+
+.unread-badge{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:19px;height:19px;padding:0 5px;border-radius:10px;background:#a51c58;color:white;font-size:10px;font-weight:800;line-height:1;margin-left:auto}.room-top-end{display:inline-flex;align-items:center;gap:6px}.rail-channel{position:relative}.rail-unread{position:absolute;right:-5px;bottom:-4px;border:2px solid #1a1418;min-width:21px}.community-channel .unread-badge{margin-left:auto}

@@ -116,7 +116,7 @@ async function init() {
   } catch (error) { showAuth(); fail(error); }
 }
 async function startSession(currentUser) {
-  if (user && user.id !== currentUser.id) { composerDrafts.clear(); $('#message-input').value=''; resizeComposer(); }
+  if (user && user.id !== currentUser.id) { composerDrafts.clear(); $('#message-input').value=''; resizeComposer(); resetUnreadState(); }
   user = currentUser;loadCollapsedCommunityCategories(currentUser.id);
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
@@ -162,7 +162,7 @@ function resetSession() {
   $('#history-search-query').value='';$('#history-search-results').replaceChildren();
   $('#community-pins-list').replaceChildren();
   $('#community-invite-link').value='';
-  composerDrafts.clear(); $('#message-input').value=''; resizeComposer();
+  composerDrafts.clear(); $('#message-input').value=''; resizeComposer(); resetUnreadState();
   mediaCacheEpoch++; collapsedCommunityCategories.clear(); channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
@@ -232,9 +232,35 @@ async function loadRooms() {
       syncCallDock(); notify('Доступ к чату больше недоступен.');
     }
   }
-  renderRooms(); if (selectedCommunityId) refreshVisibleVoiceRoster().catch(console.error);
+  renderRooms(); refreshUnreadCounts().catch(console.error); if (selectedCommunityId) refreshVisibleVoiceRoster().catch(console.error);
   imagesReady.then(()=>{if(user?.id===uid && version===loadVersion){renderRooms();if(activeRoom)updateChatHeader();}}).catch(console.error);
 }
+// Личные отметки прочтения: старые проекты без RPC продолжают открывать чаты.
+let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null;
+function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;}
+function unreadFor(id){return unreadCounts.get(id) || 0;}
+function unreadLabel(count){return count>=100?'99+':String(count);}
+async function refreshUnreadCounts(){
+ const uid=user?.id,epoch=mediaCacheEpoch,version=++unreadVersion,generation=unreadGeneration;if(!uid)return;
+ const {data,error}=await client.rpc('list_my_unread_counts');if(user?.id!==uid || mediaCacheEpoch!==epoch || version!==unreadVersion || generation!==unreadGeneration)return;
+ if(error){if(!['PGRST202','42883'].includes(error.code))console.warn('Не удалось обновить непрочитанные сообщения:',error);return;}
+ const validRooms=new Set(rooms.map(r=>r.id)),next=new Map();for(const row of Array.isArray(data)?data:[]){const n=Number(row.count);if(validRooms.has(row.room_id) && Number.isInteger(n) && n>0)next.set(row.room_id,Math.min(n,100));}
+ if(next.size!==unreadCounts.size || [...next].some(([id,count])=>unreadCounts.get(id)!==count)){unreadCounts=next;renderRooms();}
+}
+function readableAtBottom(roomId){const box=$('#messages');return !!user && activeRoom?.id===roomId && unreadDisplayedRoom===roomId && !document.hidden && !$('#chat').classList.contains('hidden') && !(window.matchMedia('(max-width:700px)').matches && !$('#app').classList.contains('chat-open')) && box.scrollHeight-box.scrollTop-box.clientHeight<120;}
+function queueReadMark(roomId){
+ if(!readableAtBottom(roomId) || unreadInFlight.has(roomId))return;
+ const message=currentMessages[currentMessages.length-1],uid=user.id,epoch=mediaCacheEpoch,generation=unreadGeneration;if(!message?.id || unreadMarked.get(roomId)===message.id)return;
+ const token={messageId:message.id};unreadInFlight.set(roomId,token);
+ Promise.resolve().then(()=>client.rpc('mark_room_read',{p_room_id:roomId,p_message_id:token.messageId})).then(({error})=>{
+  if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || unreadInFlight.get(roomId)!==token)return;
+  if(error){if(!['PGRST202','42883'].includes(error.code))console.warn('Не удалось отметить чат прочитанным:',error);return;}
+  unreadMarked.set(roomId,token.messageId);refreshUnreadCounts().catch(console.error);token.succeeded=true;
+ }).catch(console.error).finally(()=>{if(unreadInFlight.get(roomId)!==token)return;unreadInFlight.delete(roomId);if(token.succeeded && user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && currentMessages[currentMessages.length-1]?.id!==token.messageId)queueReadMark(roomId);});
+}
+function onUnreadMessagesRendered(roomId){unreadDisplayedRoom=roomId;queueReadMark(roomId);}
+$('#messages').addEventListener('scroll',()=>{if(activeRoom)queueReadMark(activeRoom.id);},{passive:true});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && user && activeRoom)loadMessages(activeRoom.id).catch(console.error);});
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
   // Не пересоздаём иконки при смене выбранного сообщества или обновлении чатов.
@@ -250,9 +276,11 @@ function renderRailChannels() {
     if(community.avatar_url){
       if(!image){const img=document.createElement('img');img.className='community-icon';img.alt='';img.loading='lazy';img.decoding='async';img.src=community.avatar_url;button.replaceChildren(img);}
       else if(image.getAttribute('src')!==community.avatar_url)image.src=community.avatar_url;
-    }else if(!button.firstElementChild || button.firstElementChild.tagName!=='SPAN' || button.textContent!==initial(name)){
+    }else if(!button.firstElementChild || button.firstElementChild.tagName!=='SPAN' || button.firstElementChild.textContent!==initial(name)){
       const label=document.createElement('span');label.textContent=initial(name);button.replaceChildren(label);
     }
+    const count=(community.channels || []).reduce((sum,room)=>sum+unreadFor(room),0);let badge=button.querySelector('.unread-badge');
+    if(count){if(!badge){badge=document.createElement('span');badge.className='unread-badge rail-unread';button.appendChild(badge);}badge.textContent=unreadLabel(count);badge.setAttribute('aria-label',`Непрочитанных сообщений: ${count>=100?'более 99':count}`);}else badge?.remove();
     if(button!==position)servers.insertBefore(button,position);
     position=button.nextElementSibling;
   }
@@ -327,14 +355,14 @@ function renderRooms() {
     $('#community-copy-invite').classList.toggle('hidden', !canManageInvites);
     const grouped=community.channel_categories || {},categories=Array.isArray(community.categories)?community.categories:[],known=new Set(categories.map(c=>c.id));
     const categoryFor=id=>known.has(grouped[id])?grouped[id]:null;
-    const textRow=r=>`<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}</button>`;
+    const textRow=r=>{const n=typeof unreadFor==='function'?unreadFor(r.id):0;return `<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}${n?`<span class="unread-badge" aria-label="Непрочитанных сообщений: ${n>=100?'более 99':n}">${n>=100?'99+':n}</span>`:''}</button>`;};
     const voiceRow=r=>`<div class="voice-channel-block"><div class="community-voice-row"><button type="button" class="community-channel ${groupCall?.voice && groupCall.roomId === r.id ? 'active' : ''}" data-voice-id="${escapeHTML(r.id)}"><span>◖</span> ${escapeHTML(r.displayName)}</button>${voiceCapacityLabel(community.id,r.id)}${canManageChannels ? `<button type="button" class="voice-settings-open" data-voice-settings="${escapeHTML(r.id)}" aria-label="Настройки голосового канала ${escapeHTML(r.displayName)}" title="Настроить канал">⚙</button><button type="button" class="voice-delete" data-delete-voice="${escapeHTML(r.id)}" aria-label="Удалить голосовой канал ${escapeHTML(r.displayName)}" title="Удалить канал">×</button>` : ''}</div><div class="voice-participants">${(voiceRosterCache.get(r.id) || []).map(p => `<div class="voice-participant"><span class="voice-participant-avatar">${escapeHTML(initial(p.name))}</span>${escapeHTML(p.name || 'Участник')}</div>`).join('')}</div></div>`;
     const textRooms=community.channels.map(id=>rooms.find(r=>r.id===id)).filter(Boolean),voiceRooms=(community.voice_channels||[]).map(id=>rooms.find(r=>r.id===id)).filter(Boolean);
     $('#community-channel-list').innerHTML=textRooms.filter(r=>!categoryFor(r.id)).map(textRow).join('');
     $('#community-voice-list').innerHTML=voiceRooms.filter(r=>!categoryFor(r.id)).map(voiceRow).join('');
-    $('#community-category-list').innerHTML=categories.map((category,index)=>{const closed=collapsedCommunityCategories.has(`${user.id}:${community.id}:${category.id}`),id=escapeHTML(category.id),name=escapeHTML(category.name);return `<section class="community-category"><div class="community-category-heading"><button type="button" class="community-category-toggle" data-category-toggle="${id}" aria-expanded="${!closed}">${closed?'▸':'▾'} ${name}</button>${canManageChannels?`<button type="button" class="voice-settings-open" data-category-up="${id}" aria-label="Переместить категорию ${name} выше" title="Выше" ${index===0?'disabled':''}>↑</button><button type="button" class="voice-settings-open" data-category-down="${id}" aria-label="Переместить категорию ${name} ниже" title="Ниже" ${index===categories.length-1?'disabled':''}>↓</button><button type="button" class="voice-settings-open" data-category-edit="${id}" aria-label="Изменить категорию ${name}" title="Изменить категорию">⚙</button><button type="button" class="voice-delete" data-category-delete="${id}" aria-label="Удалить категорию ${name}" title="Удалить категорию">×</button>`:''}</div><div class="community-category-contents ${closed?'hidden':''}">${textRooms.filter(r=>categoryFor(r.id)===category.id).map(textRow).join('')}${voiceRooms.filter(r=>categoryFor(r.id)===category.id).map(voiceRow).join('')}</div></section>`;}).join('');
+    $('#community-category-list').innerHTML=categories.map((category,index)=>{const closed=collapsedCommunityCategories.has(`${user.id}:${community.id}:${category.id}`),id=escapeHTML(category.id),name=escapeHTML(category.name),categoryUnread=typeof unreadFor==='function'?textRooms.filter(r=>categoryFor(r.id)===category.id).reduce((sum,r)=>sum+unreadFor(r.id),0):0;return `<section class="community-category"><div class="community-category-heading"><button type="button" class="community-category-toggle" data-category-toggle="${id}" aria-expanded="${!closed}">${closed?'▸':'▾'} ${name}${categoryUnread?` <span class="unread-badge" aria-label="Непрочитанных сообщений: ${categoryUnread>=100?'более 99':categoryUnread}">${categoryUnread>=100?'99+':categoryUnread}</span>`:''}</button>${canManageChannels?`<button type="button" class="voice-settings-open" data-category-up="${id}" aria-label="Переместить категорию ${name} выше" title="Выше" ${index===0?'disabled':''}>↑</button><button type="button" class="voice-settings-open" data-category-down="${id}" aria-label="Переместить категорию ${name} ниже" title="Ниже" ${index===categories.length-1?'disabled':''}>↓</button><button type="button" class="voice-settings-open" data-category-edit="${id}" aria-label="Изменить категорию ${name}" title="Изменить категорию">⚙</button><button type="button" class="voice-delete" data-category-delete="${id}" aria-label="Удалить категорию ${name}" title="Удалить категорию">×</button>`:''}</div><div class="community-category-contents ${closed?'hidden':''}">${textRooms.filter(r=>categoryFor(r.id)===category.id).map(textRow).join('')}${voiceRooms.filter(r=>categoryFor(r.id)===category.id).map(voiceRow).join('')}</div></section>`;}).join('');
   }
-  const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
+  const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><span class="room-top-end"><time>${r.last ? formatTime(r.last.created_at) : ''}</time>${unreadFor(r.id)?`<span class="unread-badge" aria-label="Непрочитанных сообщений: ${unreadFor(r.id)>=100?'более 99':unreadFor(r.id)}">${unreadLabel(unreadFor(r.id))}</span>`:''}</span></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
   // Обновляем строки по id, не уничтожая изображения при каждом выборе чата или обновлении сообщений.
   const container = $('#room-list'), template = document.createElement('template');
   template.innerHTML = markup;
@@ -430,7 +458,7 @@ function updateChatHeader() {
 }
 async function openRoom(id) {
   if (!rooms.some(r=>r.id===id)) return;
-  if (activeRoom?.id !== id) { $('#message-input').value=composerDrafts.get(id)?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; $('#message-input').value=composerDrafts.get(id)?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -581,7 +609,7 @@ async function loadMessages(roomId) {
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
   const contentKey = JSON.stringify([roomId,data,attachments,features,pinManager,messageManager,profile?.nickname,profile?.avatar_url,profile?.avatar_color,typeof appPreferences==='undefined' || appPreferences.showImagePreviews]);
   const renderKey = JSON.stringify([contentKey,reactions]);
-  if (lastMessageRender === renderKey) { if (typeof applyMessageSearch === 'function') applyMessageSearch(); return; }
+  if (lastMessageRender === renderKey) { if (typeof applyMessageSearch === 'function') applyMessageSearch(); if(typeof onUnreadMessagesRendered==='function')onUnreadMessagesRendered(roomId); return; }
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   const countsFor = m => ['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
   if (lastMessageContentKey === contentKey) {
@@ -596,7 +624,7 @@ async function loadMessages(roomId) {
     }
     lastMessageRender = renderKey;
     if (typeof applyMessageSearch === 'function') applyMessageSearch();
-    return;
+    if(typeof onUnreadMessagesRendered==='function')onUnreadMessagesRendered(roomId);return;
   }
   const markup = data.length ? data.map((m, index) => {
     const parent = m.reply_to && byId.get(m.reply_to);
@@ -610,6 +638,7 @@ async function loadMessages(roomId) {
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
   if (typeof applyMessageSearch === 'function') applyMessageSearch();
   if (nearBottom) container.scrollTop = container.scrollHeight;
+  if(typeof onUnreadMessagesRendered==='function')onUnreadMessagesRendered(roomId);
 }
 
 async function findUsers() {
