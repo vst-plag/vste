@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const source=fs.readFileSync('app.js','utf8');
+const render=source.slice(source.indexOf('function renderAttachment('),source.indexOf('\nconst composerEmojis'));
+const ctx={escapeHTML:(v='')=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))};
+vm.createContext(ctx);vm.runInContext(render,ctx);
+const image=ctx.renderAttachment({file_name:'private-name.png',file_type:'image/png'},'https://example.test/a');
+assert.ok(image.includes('<img'));assert.ok(!image.includes('private-name.png'));assert.ok(!image.includes('📎'));
+const file=ctx.renderAttachment({file_name:'document.txt',file_type:'text/plain'},'https://example.test/a');assert.ok(file.includes('document.txt'));
+assert.ok(source.includes("m.content === '📎 Файл' ? '' : m.content"));
+console.log('Images hide generated file labels, other attachments retain filenames: OK');

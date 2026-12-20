@@ -678,9 +678,11 @@ alter table public.messages add column if not exists edited_at timestamptz;
 create table if not exists public.message_reactions (
   message_id uuid not null references public.messages(id) on delete cascade,
   user_id uuid not null references public.profiles(id) on delete cascade,
-  emoji text not null check (emoji in ('👍','❤️','😂','🎉')),
+  emoji text not null check (emoji in ('👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎')),
   primary key(message_id,user_id,emoji)
 );
+alter table public.message_reactions drop constraint if exists message_reactions_emoji_check;
+alter table public.message_reactions add constraint message_reactions_emoji_check check (emoji in ('👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'));
 alter table public.message_reactions enable row level security;
 drop policy if exists reactions_read on public.message_reactions;
 create policy reactions_read on public.message_reactions for select to authenticated using (
@@ -703,7 +705,7 @@ end $$;
 create or replace function public.toggle_message_reaction(p_message_id uuid,p_emoji text) returns boolean language plpgsql security definer set search_path=public as $$
 declare v_added boolean;
 begin
-  if auth.uid() is null or p_emoji not in ('👍','❤️','😂','🎉') or p_emoji is null then raise exception 'Недопустимая реакция'; end if;
+  if auth.uid() is null or p_emoji not in ('👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎') or p_emoji is null then raise exception 'Недопустимая реакция'; end if;
   if not exists(select 1 from public.messages where id=p_message_id and public.is_room_member(room_id)) then raise exception 'Сообщение недоступно'; end if;
   -- Блокировка исключает гонку двух переключений одного пользователя.
   perform 1 from public.messages where id=p_message_id for update;

@@ -298,7 +298,7 @@ function setReactionChip(messageId, emoji, active, waiting = false) {
   chip.setAttribute('aria-busy',String(waiting)); chip.textContent = `${emoji} ${count}`;
 }
 async function toggleReactionInstant(roomId, messageId, emoji) {
-  if (!['👍','❤️','😂','🎉'].includes(emoji) || !user) return;
+  if (!['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].includes(emoji) || !user) return;
   const userId = user.id, key = reactionKey(roomId,messageId,emoji,userId);
   if (pendingReactions.has(key)) return;
   const message = [...$('#messages').querySelectorAll('.message')].find(el => el.dataset.messageId === messageId);
@@ -390,7 +390,7 @@ async function loadMessages(roomId) {
   const renderKey = JSON.stringify([contentKey,reactions]);
   if (lastMessageRender === renderKey) return;
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
-  const countsFor = m => ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
+  const countsFor = m => ['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
   if (lastMessageContentKey === contentKey) {
     // При обновлении только реакций не пересоздаём аватары и медиа в сообщениях.
     const nodes = new Map([...container.querySelectorAll('.message')].map(el => [el.dataset.messageId,el]));
@@ -408,9 +408,9 @@ async function loadMessages(roomId) {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
-    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
-    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
+    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (lastMessageContentKey !== null) reconcileMessages(container,markup); else container.innerHTML = markup;
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
@@ -1081,10 +1081,16 @@ function renderAttachment(message, url) {
   if (!url) return '<div class="attachment">Файл недоступен</div>';
   const safeUrl = escapeHTML(url), name = escapeHTML(message.file_name || 'Файл');
   let preview = '';
-  if (/^image\/(jpeg|png|gif|webp|avif)$/i.test(message.file_type)) preview = `<img src="${safeUrl}" alt="${name}" loading="lazy">`;
+  if (/^image\/(jpeg|png|gif|webp|avif)$/i.test(message.file_type)) return `<div class="attachment attachment-image"><a href="${safeUrl}" target="_blank" rel="noopener noreferrer" aria-label="Открыть изображение"><img src="${safeUrl}" alt="Изображение" loading="lazy"></a></div>`;
   else if (/^video\/(mp4|webm|ogg)$/i.test(message.file_type)) preview = `<video src="${safeUrl}" controls preload="metadata"></video>`;
   return `<div class="attachment">${preview}<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">📎 ${name}</a></div>`;
 }
+const composerEmojis = ['😀','😃','😄','😁','😆','😅','😂','🤣','😊','😍','🥰','😘','😎','🤔','😏','😢','😭','😮','😱','😡','🥳','🤗','🤝','👍','👎','👏','🙌','🙏','💪','❤️','🩷','💔','🔥','✨','🎉','🎂','🎁','💯','✅','👀','🚀','🐱','🐶','🌸','☀️','🌙','🍕','☕'];
+const emojiPicker = $('#emoji-picker');
+emojiPicker.innerHTML = composerEmojis.map(emoji => `<button type="button" data-composer-emoji="${emoji}" aria-label="Вставить ${emoji}">${emoji}</button>`).join('');
+$('#emoji-button').addEventListener('click', () => { const opening = emojiPicker.classList.contains('hidden'); emojiPicker.classList.toggle('hidden', !opening); $('#emoji-button').setAttribute('aria-expanded', String(opening)); });
+emojiPicker.addEventListener('click', e => { const button = e.target.closest('[data-composer-emoji]'); if (!button) return; const input = $('#message-input'), start = input.selectionStart ?? input.value.length, end = input.selectionEnd ?? start, emoji = button.dataset.composerEmoji; if (input.value.length - (end - start) + emoji.length > input.maxLength) return; input.setRangeText(emoji,start,end,'end'); input.dispatchEvent(new Event('input',{bubbles:true})); input.focus(); });
+document.addEventListener('click', e => { if (!emojiPicker.contains(e.target) && !$('#emoji-button').contains(e.target)) { emojiPicker.classList.add('hidden'); $('#emoji-button').setAttribute('aria-expanded','false'); } });
 $('#attach-button').addEventListener('click', () => $('#file-input').click());
 $('#file-input').addEventListener('change', async e => {
   const file = e.target.files[0], room = activeRoom; e.target.value = '';
