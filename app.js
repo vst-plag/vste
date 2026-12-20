@@ -12,6 +12,7 @@ const themeColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#ad
 const avatarColor = (value) => !value || value.toLowerCase() === '#7775f8' ? '#59233c' : validColor(value);
 const usernameLabel = (value) => value ? '@' + value : 'Имя пользователя не задано';
 const avatarCache = new Map(), avatarInFlight = new Map();
+const bannerCache = new Map(), bannerInFlight = new Map();
 const attachmentCache = new Map(), attachmentInFlight = new Map();
 let mediaCacheEpoch = 0;
 async function cachedSignedUrl(bucket, path, cache, inFlight) {
@@ -42,6 +43,19 @@ async function resolveAvatar(person) {
   const url = await cachedSignedUrl('profile-avatars',person.avatar_path,avatarCache,avatarInFlight);
   if (url) person.avatar_url = url;
 }
+
+async function resolveBanner(person) {
+  if (!person?.banner_path) return;
+  const url = await cachedSignedUrl('profile-banners',person.banner_path,bannerCache,bannerInFlight);
+  if (url) person.banner_url = url;
+}
+function paintBanner(element, color, url) {
+  const background=validColor(color || '#59233c');
+  const image=url ? `url(${JSON.stringify(url)})` : 'none';
+  if (element.style.backgroundColor!==background) element.style.backgroundColor=background;
+  if (element.style.backgroundImage!==image) element.style.backgroundImage=image;
+}
+function validBannerFile(file) {return !!file && ['image/jpeg','image/png','image/webp','image/gif'].includes(file.type) && file.size<=5*1024*1024;}
 
 function avatarContents(person, name) {
   return person?.avatar_url ? `<img src="${escapeHTML(person.avatar_url)}" alt="" loading="lazy">` : escapeHTML(initial(name));
@@ -101,13 +115,14 @@ function resetSession() {
   friends = []; friendsAvailable = false; friendsViewOpen = false; friendsTab = 'friends'; ++friendsVersion; $('#friends-view').classList.add('hidden');
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
+  if ($('#community-settings-dialog').open) $('#community-settings-dialog').close();
   if ($('#user-card-dialog').open) $('#user-card-dialog').close();
   $('#account-email').value = ''; $('#account-id').value = ''; $('#password-change-form').reset(); $('#email-change-form').reset();
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
-  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -155,7 +170,7 @@ async function loadRooms() {
   if (communityResult.error && !['PGRST202','42883'].includes(communityResult.error.code)) throw communityResult.error;
   const loadedCommunities = communityResult.error ? [] : (communityResult.data || []);
   const data = roomResult.data, latest = roomResult.latest;
-  await Promise.all([...loadedCommunities, ...data.flatMap(r => r.room_members.map(m => m.profiles))].map(resolveAvatar));
+  await Promise.all([...[...loadedCommunities, ...data.flatMap(r => r.room_members.map(m => m.profiles))].map(resolveAvatar), ...loadedCommunities.map(resolveBanner)]);
   if (!user || user.id !== uid || version !== loadVersion) return;
   communities = loadedCommunities; communityAvailable = !communityResult.error;
   if (selectedCommunityId && !communities.some(c => c.id === selectedCommunityId)) selectedCommunityId = null;
@@ -193,7 +208,7 @@ function renderRooms() {
   if (community) {
     $('#community-name').textContent = community.name;
     $('#community-description').textContent = community.description || ''; $('#community-description').classList.toggle('hidden', !community.description);
-    $('#community-banner').style.background=validColor(community.banner_color || '#59233c'); $('#community-banner').classList.remove('hidden');
+    paintBanner($('#community-banner'),community.banner_color,community.banner_url); $('#community-banner').classList.remove('hidden');
     const traits=Array.isArray(community.traits)?community.traits:[]; $('#community-traits').innerHTML=traits.map(t=>`<span>${escapeHTML(t)}</span>`).join(''); $('#community-traits').classList.toggle('hidden',!traits.length);
     $('#community-settings-open').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
@@ -707,6 +722,12 @@ async function croppedAvatarBlob() {
   if (blob.size > 3 * 1024 * 1024) throw new Error('Обработанное фото слишком большое. Выберите другое.');
   return blob;
 }
+let profileBannerFile=null, profileBannerPreviewUrl=null, profileBannerRemove=false;
+function clearProfileBannerPreview(){if(profileBannerPreviewUrl)URL.revokeObjectURL(profileBannerPreviewUrl);profileBannerPreviewUrl=null;profileBannerFile=null;profileBannerRemove=false;}
+function updateProfileBannerPreview(){paintBanner($('#profile-banner-preview'),$('#profile-banner').value,profileBannerPreviewUrl || (!profileBannerRemove ? profile?.banner_url : null));}
+$('#profile-banner-file').addEventListener('change',e=>{const file=e.target.files[0];e.target.value='';if(!file)return;if(!validBannerFile(file))return notify('Выберите JPG, PNG, WebP или GIF размером до 5 МБ.');clearProfileBannerPreview();profileBannerFile=file;profileBannerPreviewUrl=URL.createObjectURL(file);updateProfileBannerPreview();});
+$('#profile-banner-remove').addEventListener('click',()=>{clearProfileBannerPreview();profileBannerRemove=true;updateProfileBannerPreview();});
+$('#profile-banner').addEventListener('input',updateProfileBannerPreview);
 function updateProfilePreview() {
   const name = $('#profile-nickname').value.trim() || 'Ваш никнейм';
   const handle = $('#profile-username').value.trim().toLowerCase();
@@ -718,18 +739,18 @@ function updateProfilePreview() {
 async function openSettings(tab = 'appearance') {
   if (!profile) return;
   if (tab === 'profile') {
-    await resolveAvatar(profile);
-    clearAvatarPreview(); $('#avatar-file').value = '';
+    await Promise.all([resolveAvatar(profile),resolveBanner(profile)]);
+    clearAvatarPreview(); clearProfileBannerPreview(); $('#avatar-file').value = '';
     $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
     $('#profile-bio').value = profile.bio || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
-    updateProfilePreview();
+    updateProfilePreview(); updateProfileBannerPreview();
   } else $('#accent-color').value = themeColor(profile.accent_color);
   $('#profile-dialog').classList.toggle('profile-editor-mode',tab === 'profile');
   $('#profile-dialog').setAttribute('aria-label',tab === 'profile' ? 'Редактирование профиля' : 'Настройки сайта');
   showSettingsTab(tab); if (!$('#profile-dialog').open) $('#profile-dialog').showModal();
 }
 $('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
-$('#profile-dialog').addEventListener('close', clearAvatarPreview);
+$('#profile-dialog').addEventListener('close', () => { clearAvatarPreview(); clearProfileBannerPreview(); });
 $('#avatar-file').addEventListener('change', e => {
   const file = e.target.files[0]; e.target.value = ''; if (!file) return;
   if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type)) return notify('Выберите изображение JPG, PNG, WebP или GIF.');
@@ -777,8 +798,12 @@ $('#profile-form').addEventListener('submit', async e => {
   if (!/^[a-z0-9_]{3,24}$/.test(username)) return notify('Имя пользователя: 3–24 латинские буквы, цифры или _.');
   setBusy(button, true);
   let uploadedPath = null, saved = false;
-  const previousPath = profile.avatar_path;
+  const previousPath = profile.avatar_path, previousBannerPath=profile.banner_path, uid = user.id, bannerFile=profileBannerFile, removeBanner=profileBannerRemove;
+  const bio=$('#profile-bio').value.trim(), bannerColor=validColor($('#profile-banner').value), savedAvatarColor=validColor(profile.avatar_color), savedAccentColor=validColor(profile.accent_color);
   try {
+    let banner_path=removeBanner ? null : previousBannerPath || null;
+    if (bannerFile) { const bannerPath=`${uid}/${crypto.randomUUID()}`; const result=await client.storage.from('profile-banners').upload(bannerPath,bannerFile,{contentType:bannerFile.type,upsert:false}); if(result.error) throw result.error; banner_path=bannerPath; }
+    if (!user || user.id!==uid) throw new Error('Сеанс изменился. Попробуйте снова.');
     let avatar_path = removeAvatar ? null : previousPath;
     if (avatarFile) {
       uploadedPath = `${user.id}/${crypto.randomUUID()}`;
@@ -787,9 +812,10 @@ $('#profile-form').addEventListener('submit', async e => {
       if (error) { uploadedPath = null; throw error; }
       avatar_path = uploadedPath;
     }
-    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, bio:$('#profile-bio').value.trim(), banner_color:validColor($('#profile-banner').value), avatar_color:validColor(profile.avatar_color), accent_color:validColor(profile.accent_color)}).eq('id', user.id).select().single();
+    if (!user || user.id!==uid) throw new Error('Сеанс изменился. Попробуйте снова.');
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, banner_path, bio, banner_color:bannerColor, avatar_color:savedAvatarColor, accent_color:savedAccentColor}).eq('id', uid).select().single();
     if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
-    saved = true; profile = data; await resolveAvatar(profile); applyProfile(); $('#profile-dialog').close();
+    saved = true; profile = data; await Promise.all([resolveAvatar(profile),resolveBanner(profile)]); applyProfile(); $('#profile-dialog').close();
     if (previousPath && previousPath !== avatar_path) { avatarCache.delete(previousPath); await client.storage.from('profile-avatars').remove([previousPath]); }
     await loadRooms(); notify('Профиль обновлён.');
   } catch (error) { if (uploadedPath && !saved) await client.storage.from('profile-avatars').remove([uploadedPath]); fail(error); } finally { setBusy(button, false); }
@@ -898,14 +924,15 @@ $('#delete-room').addEventListener('click', async () => {
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
-let settingsCommunityId = null, communityIconFile = null, communityRemoveIcon = false, communityIconPreview = null, communityTraits = [];
+let settingsCommunityId = null, communityIconFile = null, communityRemoveIcon = false, communityIconPreview = null, communityTraits = [], communityBannerFile = null, communityBannerPreviewUrl = null, communityBannerRemove = false;
 function clearCommunityIconPreview() { if (communityIconPreview) URL.revokeObjectURL(communityIconPreview); communityIconPreview = null; }
+function clearCommunityBannerPreview(){if(communityBannerPreviewUrl)URL.revokeObjectURL(communityBannerPreviewUrl);communityBannerPreviewUrl=null;communityBannerFile=null;communityBannerRemove=false;}
 function showCommunitySettingsPreview(c) {
   const preview = $('#community-settings-preview');
   preview.innerHTML = communityIconPreview ? `<img src="${escapeHTML(communityIconPreview)}" alt="">` : !communityRemoveIcon && c?.avatar_url ? `<img src="${escapeHTML(c.avatar_url)}" alt="">` : escapeHTML(initial($('#community-settings-name').value));
   $('#community-preview-name').textContent=$('#community-settings-name').value.trim() || 'Название сообщества';
   $('#community-preview-description').textContent=$('#community-settings-description').value.trim() || 'Описание сообщества';
-  $('#community-preview-banner').style.background=validColor($('#community-banner-color').value);
+  paintBanner($('#community-preview-banner'),$('#community-banner-color').value,communityBannerPreviewUrl || (!communityBannerRemove ? c?.banner_url : null));
   $('#community-preview-traits').innerHTML=communityTraits.map(t=>`<span>${escapeHTML(t)}</span>`).join('');
   $('#community-traits-editor').innerHTML=communityTraits.map((t,i)=>`<button type="button" data-trait-index="${i}" title="Удалить особенность">${escapeHTML(t)} ×</button>`).join('');
   $('#community-trait-add').disabled=communityTraits.length>=5;
@@ -913,13 +940,13 @@ function showCommunitySettingsPreview(c) {
 }
 $('#community-settings-open').addEventListener('click', () => {
   const c = communities.find(x => x.id === selectedCommunityId); if (!c || c.owner_id !== user.id) return;
-  settingsCommunityId = c.id; communityIconFile = null; communityRemoveIcon = false; clearCommunityIconPreview();
+  settingsCommunityId = c.id; communityIconFile = null; communityRemoveIcon = false; clearCommunityIconPreview(); clearCommunityBannerPreview();
   $('#community-settings-name').value = c.name; $('#community-settings-description').value = c.description || ''; $('#community-settings-icon').value = '';
   $('#community-banner-color').value = validColor(c.banner_color || '#59233c'); communityTraits=Array.isArray(c.traits)?c.traits.slice(0,5):[]; $('#community-trait-input').value=''; showCommunitySettingsTab('profile');
   showCommunitySettingsPreview(c); $('#community-settings-dialog').showModal();
 });
 $('#community-settings-close').addEventListener('click', () => $('#community-settings-dialog').close());
-$('#community-settings-dialog').addEventListener('close', () => { clearCommunityIconPreview(); communityIconFile = null; settingsCommunityId = null; });
+$('#community-settings-dialog').addEventListener('close', () => { clearCommunityIconPreview(); clearCommunityBannerPreview(); communityIconFile = null; settingsCommunityId = null; });
 for (const selector of ['#community-settings-name','#community-settings-description','#community-banner-color']) $(selector).addEventListener('input', () => showCommunitySettingsPreview(communities.find(c => c.id === settingsCommunityId)));
 document.querySelectorAll('[data-banner-color]').forEach(button=>button.addEventListener('click',()=>{$('#community-banner-color').value=button.dataset.bannerColor;showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));}));
 $('#community-trait-add').addEventListener('click',()=>{const input=$('#community-trait-input'),value=input.value.trim();if(!value)return;if(communityTraits.length>=5)return notify('Можно добавить не более пяти особенностей.');if(communityTraits.some(t=>t.toLocaleLowerCase()===value.toLocaleLowerCase()))return notify('Такая особенность уже добавлена.');communityTraits.push(value);input.value='';showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
@@ -930,6 +957,8 @@ document.querySelectorAll('[data-community-settings-tab]').forEach(b=>b.addEvent
 function leaveCommunitySettingsFor(target){if(!settingsCommunityId || selectedCommunityId!==settingsCommunityId)return;if(!window.confirm('Перейти? Несохранённые изменения профиля будут потеряны.'))return;$('#community-settings-dialog').close();$(target).click();}
 $('#community-settings-members-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-members-open'));
 $('#community-settings-invite-open').addEventListener('click',()=>leaveCommunitySettingsFor('#community-copy-invite'));
+$('#community-banner-file').addEventListener('change',e=>{const file=e.target.files[0];e.target.value='';if(!file)return;if(!validBannerFile(file))return notify('Выберите JPG, PNG, WebP или GIF размером до 5 МБ.');clearCommunityBannerPreview();communityBannerFile=file;communityBannerPreviewUrl=URL.createObjectURL(file);showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
+$('#community-banner-remove').addEventListener('click',()=>{clearCommunityBannerPreview();communityBannerRemove=true;showCommunitySettingsPreview(communities.find(c=>c.id===settingsCommunityId));});
 $('#community-settings-icon').addEventListener('change', e => {
   const file = e.target.files[0]; if (!file) return;
   if (!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type) || file.size > 3 * 1024 * 1024) { e.target.value = ''; return notify('Выберите JPG, PNG, WebP или GIF размером до 3 МБ.'); }
@@ -939,16 +968,19 @@ $('#community-settings-remove-icon').addEventListener('click', () => { clearComm
 $('#community-settings-form').addEventListener('submit', async e => {
   e.preventDefault(); const id = settingsCommunityId, c = communities.find(x => x.id === id), button = e.submitter;
   if (!c || c.owner_id !== user.id) return;
-  const name = $('#community-settings-name').value.trim(), description = $('#community-settings-description').value.trim(), file = communityIconFile;
+  const name = $('#community-settings-name').value.trim(), description = $('#community-settings-description').value.trim(), file = communityIconFile, bannerFile=communityBannerFile, removeBanner=communityBannerRemove, removeIcon=communityRemoveIcon, uid=user.id, bannerColor=$('#community-banner-color').value, traits=communityTraits.slice();
   if (!name) return; setBusy(button, true); let uploaded = null, saved = false;
   try {
-    let path = communityRemoveIcon ? null : c.avatar_path || null;
+    let bannerPath=removeBanner ? null : c.banner_path || null;
+    if(bannerFile){const newPath=`${uid}/${crypto.randomUUID()}`;const result=await client.storage.from('profile-banners').upload(newPath,bannerFile,{contentType:bannerFile.type,upsert:false});if(result.error)throw result.error;bannerPath=newPath;}
+    if(!user || user.id!==uid)throw new Error('Сеанс изменился. Попробуйте снова.');
+    let path = removeIcon ? null : c.avatar_path || null;
     if (file) {
       uploaded = `${user.id}/${crypto.randomUUID()}`;
       const result = await client.storage.from('profile-avatars').upload(uploaded, file, {contentType:file.type,upsert:false});
       if (result.error) { uploaded = null; throw result.error; } path = uploaded;
     }
-    const {error} = await client.rpc('update_community_profile', {p_community_id:id,p_name:name,p_description:description,p_avatar_path:path,p_banner_color:$('#community-banner-color').value,p_traits:communityTraits});
+    const {error} = await client.rpc('update_community_profile_with_banner', {p_community_id:id,p_name:name,p_description:description,p_avatar_path:path,p_banner_color:bannerColor,p_traits:traits,p_banner_path:bannerPath});
     if (error) throw error; saved = true;
     if (settingsCommunityId === id && $('#community-settings-dialog').open) $('#community-settings-dialog').close();
     await loadRooms(); notify('Настройки сообщества сохранены.');
@@ -1508,8 +1540,8 @@ $('#voice-test').addEventListener('click',async()=>{
 });
 async function showUserCard(id) {
   if(!user || !id)return; const version=++profileCardVersion;
-  const {data,error}=await client.from('profiles').select('*').eq('id',id).single(); if(error)throw error; await resolveAvatar(data); if(version!==profileCardVersion || !user)return;
-  $('#user-card-banner').style.background=validColor(data.banner_color || '#59233c');$('#user-card-avatar').style.background=avatarColor(data.avatar_color);$('#user-card-avatar').innerHTML=avatarContents(data,data.nickname);
+  const {data,error}=await client.from('profiles').select('*').eq('id',id).single(); if(error)throw error; await Promise.all([resolveAvatar(data),resolveBanner(data)]); if(version!==profileCardVersion || !user)return;
+  paintBanner($('#user-card-banner'),data.banner_color,data.banner_url);$('#user-card-avatar').style.background=avatarColor(data.avatar_color);$('#user-card-avatar').innerHTML=avatarContents(data,data.nickname);
   $('#user-card-name').textContent=data.nickname;$('#user-card-username').textContent=usernameLabel(data.username);$('#user-card-bio').textContent=data.bio || 'Пока ничего не написано.';
   $('#user-card-created').textContent=data.created_at ? new Date(data.created_at).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}) : 'Неизвестно';
   selectedCardId=id; $('#user-card-edit').classList.toggle('hidden',id!==user.id); updateCardBlockButton(); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
