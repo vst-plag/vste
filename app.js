@@ -540,6 +540,8 @@ function reconcileMessages(container, markup) {
 }
 function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
+  // Стилизация строк цитаты применяется только после экранирования пользовательского текста.
+  const renderMessageText=value=>String(value || '').split('\n').map(line=>/^> ?/.test(line) ? `<span class="quoted-line">${escapeHTML(line)}</span>` : escapeHTML(line)).join('\n');
   const version = ++messageLoadVersion;
   if(typeof messagePageRoom!=='undefined' && messagePageRoom!==roomId){messagePageRoom=roomId;messagePageLimit=100;}
   const limit=typeof messagePageLimit==='undefined'?100:messagePageLimit;
@@ -559,7 +561,7 @@ async function loadMessages(roomId) {
   const older=$('#load-older-messages'); if(older?.classList)older.classList.toggle('hidden',!more);
   // При первом открытии показываем текст сразу, не ожидая подписи файлов и реакции.
   if(lastMessageContentKey===null){
-    const initialMarkup=data.length?data.map(m=>`<div class="message ${m.sender_id===user.id?'mine':''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(m.profiles?.avatar_color)}">${avatarContents(m.profiles,m.profiles?.nickname)}</button><div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content || '')}${m.file_path?' <small>Загрузка вложения…</small>':''}</div></div>`).join(''):'<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+    const initialMarkup=data.length?data.map(m=>`<div class="message ${m.sender_id===user.id?'mine':''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(m.profiles?.avatar_color)}">${avatarContents(m.profiles,m.profiles?.nickname)}</button><div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${renderMessageText(m.content)}${m.file_path?' <small>Загрузка вложения…</small>':''}</div></div>`).join(''):'<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
     const container=$('#messages');container.innerHTML=initialMarkup;container.scrollTop=container.scrollHeight;
   }
   const authors = new Map(data.filter(m => m.profiles?.avatar_path).map(m => [m.profiles.avatar_path,m.profiles]));
@@ -600,9 +602,9 @@ async function loadMessages(roomId) {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
-    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${pinManager ? `<button type="button" data-message-action="pin" data-id="${escapeHTML(m.id)}" title="Закрепить сообщение" aria-label="Закрепить сообщение">📌</button>` : ''}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id || messageManager ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button><button type="button" data-message-action="quote" data-id="${escapeHTML(m.id)}" title="Цитировать текст" aria-label="Цитировать текст">❞</button><button type="button" data-message-action="copy" data-id="${escapeHTML(m.id)}" title="Копировать текст" aria-label="Копировать текст">⧉</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${pinManager ? `<button type="button" data-message-action="pin" data-id="${escapeHTML(m.id)}" title="Закрепить сообщение" aria-label="Закрепить сообщение">📌</button>` : ''}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id || messageManager ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
-    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</button>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
+    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</button>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${renderMessageText(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (lastMessageContentKey !== null) reconcileMessages(container,markup); else container.innerHTML = markup;
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
@@ -899,6 +901,20 @@ $('#messages').addEventListener('click', async e => {
   if (button.dataset.messageAction === 'reply') {
     if ($('#message-form').classList.contains('hidden')) return notify('В этом канале вы не можете писать.');
     replyMessage = {id:message.id,roomId}; $('#reply-label').textContent = `Ответ: ${message.profiles?.nickname || 'Участник'} · ${(message.content || message.file_name || 'Вложение').slice(0,80)}`; $('#reply-bar').classList.remove('hidden'); $('#message-input').focus(); return;
+  }
+  if (button.dataset.messageAction === 'copy' || button.dataset.messageAction === 'quote') {
+    const text=message.file_path && message.content==='📎 Файл' ? (message.file_name || 'Вложение') : message.content;
+    if(typeof text!=='string' || !text)return notify('Текст сообщения недоступен.');
+    if(button.dataset.messageAction === 'copy') {
+      const uid=user?.id,epoch=mediaCacheEpoch;if(!uid || button.disabled)return;button.disabled=true;
+      try{if(!navigator.clipboard?.writeText)throw new Error('Копирование недоступно: выделите текст вручную.');await navigator.clipboard.writeText(text);if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)notify('Текст скопирован.');}
+      catch(error){if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)notify(error?.message || 'Не удалось скопировать текст.');}finally{button.disabled=false;}return;
+    }
+    if($('#message-form').classList.contains('hidden'))return notify('В этом канале вы не можете писать.');
+    const input=$('#message-input'),start=input.selectionStart ?? input.value.length,end=input.selectionEnd ?? start;
+    const quote=text.split('\n').map(line=>'> '+line).join('\n'),prefix=start>0 && input.value[start-1]!=='\n'?'\n':'',suffix='\n';
+    const insert=prefix+quote+suffix;if(input.value.length-(end-start)+insert.length>input.maxLength)return notify('Цитата не помещается в сообщение. Сократите черновик или скопируйте часть текста.');
+    input.setRangeText(insert,start,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();return;
   }
   if (button.dataset.messageAction === 'reaction') return toggleReactionInstant(roomId,message.id,button.dataset.emoji);
   let result;

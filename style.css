@@ -270,3 +270,5 @@ body.member-panel-narrow .community-side-members{width:195px}body.member-panel-n
 #message-edit-dialog,#community-timeout-dialog{width:min(480px,calc(100vw - 32px))}#message-edit-content,#community-timeout-form textarea,#community-timeout-form select{display:block;width:100%;margin:8px 0 16px;padding:10px;border:1px solid #5c3b4d;border-radius:7px;background:#21171d;color:var(--text);font:inherit}#message-edit-content,#community-timeout-form textarea{resize:vertical;min-height:80px;box-sizing:border-box}#message-edit-error:not(:empty){color:#f2a7b8}
 
 .composer textarea#message-input{flex:1;min-width:0;min-height:38px;max-height:160px;resize:none;overflow-y:auto;background:transparent;border:0;outline:none;padding:10px;color:var(--text);font:inherit;font-size:12px;line-height:18px}.composer textarea#message-input::placeholder{color:#8e7e88}.composer{align-items:flex-end}
+
+.message .quoted-line{color:#bdaab5;font-style:italic}
