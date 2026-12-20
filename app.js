@@ -154,6 +154,8 @@ function resetSession() {
   if ($('#community-invite-options-dialog').open) $('#community-invite-options-dialog').close();
   if ($('#community-pins-dialog').open) $('#community-pins-dialog').close();
   if ($('#history-search-dialog').open) $('#history-search-dialog').close();
+  if ($('#message-context-dialog').open) $('#message-context-dialog').close();
+  $('#message-context-list').replaceChildren();
   $('#history-search-query').value='';$('#history-search-results').replaceChildren();
   $('#community-pins-list').replaceChildren();
   $('#community-invite-link').value='';
@@ -412,7 +414,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -704,7 +706,9 @@ function renderFriends() {
   for (const row of [...container.children]) if (row.classList.contains('friend-row') ? !wanted.has(row.dataset.friendId) : row !== container.firstElementChild || wanted.size > 0) row.remove();
 }
 function openFriendsView(tab = friendsTab) {
+  if($('#community-pins-dialog').open)$('#community-pins-dialog').close();
   if($('#history-search-dialog').open)$('#history-search-dialog').close();
+  if($('#message-context-dialog').open)$('#message-context-dialog').close();
   friendsTab = tab; friendsViewOpen = true; selectedCommunityId = null; activeRoom = null; ++messageLoadVersion; clearReply();
   $('#chat').classList.add('hidden'); $('#empty-state').classList.add('hidden'); $('#friends-view').classList.remove('hidden'); $('#app').classList.add('chat-open');
   renderRooms(); renderFriends(); syncCallDock(); if (user) loadFriends().catch(console.error);
@@ -750,6 +754,7 @@ $('#filters').addEventListener('click', e => { const button = e.target.closest('
 $('.rail').addEventListener('click', e => {
   const communityButton = e.target.closest('[data-community-id]');
   if (communityButton) {
+    if(selectedCommunityId!==communityButton.dataset.communityId){for(const id of ['#community-pins-dialog','#history-search-dialog','#message-context-dialog'])if($(id).open)$(id).close();}
     selectedCommunityId = communityButton.dataset.communityId; friendsViewOpen = false; $('#friends-view').classList.add('hidden');
     refreshVisibleVoiceRoster().catch(console.error);
     const community = communities.find(c => c.id === selectedCommunityId);
@@ -774,6 +779,22 @@ $('#search-messages-open').addEventListener('click',()=>{$('#message-search-bar'
 $('#message-search-close').addEventListener('click',closeMessageSearch);
 $('#message-search-input').addEventListener('input',applyMessageSearch);
 $('#message-search-input').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closeMessageSearch();$('#search-messages-open').focus();}});
+// Ограниченный просмотр контекста открывает старые сообщения без подгрузки всей переписки.
+let messageContextView=null,messageContextVersion=0;
+async function showMessageContext(roomId,messageId){
+ const uid=user?.id;if(!uid || !roomId || !messageId || activeRoom?.id!==roomId)return;
+ const context={roomId,messageId,userId:uid,epoch:mediaCacheEpoch},version=++messageContextVersion;messageContextView=context;
+ $('#message-context-list').textContent='Загрузка…';if(!$('#message-context-dialog').open)$('#message-context-dialog').showModal();
+ try{
+  const {data,error}=await client.rpc('get_room_message_context',{p_room_id:roomId,p_message_id:messageId});
+  if(messageContextView!==context || messageContextVersion!==version || !$('#message-context-dialog').open || user?.id!==uid || mediaCacheEpoch!==context.epoch || activeRoom?.id!==roomId)return;
+  if(error)throw error;
+  $('#message-context-list').innerHTML=(data||[]).map(m=>`<article class="message-context-item ${m.id===messageId?'message-context-target':''}" data-context-id="${escapeHTML(m.id)}"><strong>${escapeHTML(m.author || 'Участник')}</strong><time>${escapeHTML(formatTime(m.created_at))}</time><p>${escapeHTML(m.content || m.file_name || 'Вложение')}</p>${m.file_name && m.content==='📎 Файл'?`<small>${escapeHTML(m.file_name)}</small>`:''}${m.edited_at?' <small>(изменено)</small>':''}</article>`).join('') || '<p class="modal-hint">Сообщение не найдено.</p>';
+  const target=[...$('#message-context-list').querySelectorAll('[data-context-id]')].find(el=>el.dataset.contextId===messageId);target?.scrollIntoView?.({block:'center'});
+ }catch(error){if(messageContextView===context && messageContextVersion===version && user?.id===uid && mediaCacheEpoch===context.epoch){$('#message-context-list').textContent='Не удалось загрузить сообщение.';if(['PGRST202','42883'].includes(error.code))notify('Для просмотра истории выполните актуальный setup_all.sql.');else fail(error);}}
+}
+$('#message-context-close').addEventListener('click',()=>$('#message-context-dialog').close());
+$('#message-context-dialog').addEventListener('close',()=>{messageContextView=null;++messageContextVersion;$('#message-context-list').replaceChildren();});
 // Серверный поиск запускается отдельно от локального фильтра и не скачивает всю историю.
 let historySearchContext=null,historySearchVersion=0;
 function currentHistorySearch(context){return !!context && historySearchContext===context && $('#history-search-dialog').open && user?.id===context.userId && mediaCacheEpoch===context.epoch && activeRoom?.id===context.roomId;}
@@ -805,7 +826,7 @@ $('#history-search-dialog').addEventListener('close',()=>{historySearchContext=n
 $('#history-search-query').addEventListener('input',()=>{++historySearchVersion;const context=historySearchContext;if(context){context.query='';context.items=[];context.cursor=null;context.hasMore=false;}$('#history-search-results').replaceChildren();$('#history-search-status').textContent='';$('#history-search-more').classList.add('hidden');});
 $('#history-search-form').addEventListener('submit',e=>{e.preventDefault();runHistorySearch(historySearchContext,true);});
 $('#history-search-more').addEventListener('click',()=>runHistorySearch(historySearchContext,false));
-$('#history-search-results').addEventListener('click',e=>{const context=historySearchContext,button=e.target.closest('[data-history-jump]');if(!button || !currentHistorySearch(context))return;const node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===button.dataset.historyJump);if(!node)return notify('Сообщение найдено в истории. Чтобы перейти к нему в чате, загрузите более ранние сообщения.');$('#history-search-dialog').close();closeMessageSearch();node.scrollIntoView({behavior:'smooth',block:'center'});});
+$('#history-search-results').addEventListener('click',async e=>{const context=historySearchContext,button=e.target.closest('[data-history-jump]');if(!button || !currentHistorySearch(context))return;const id=button.dataset.historyJump,node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===id);$('#history-search-dialog').close();closeMessageSearch();if(node)node.scrollIntoView({behavior:'smooth',block:'center'});else await showMessageContext(context.roomId,id);});
 
 
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
@@ -837,7 +858,7 @@ $('#community-pins-close').addEventListener('click',()=>$('#community-pins-dialo
 $('#community-pins-dialog').addEventListener('close',()=>{pinDialogContext=null;++pinDialogVersion;$('#community-pins-list').replaceChildren();});
 $('#community-pins-list').addEventListener('click',async e=>{
  const context=pinDialogContext,button=e.target.closest('[data-pin-jump],[data-pin-remove]');if(!context || !button || button.disabled || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId)return;
- if(button.dataset.pinJump){const node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===button.dataset.pinJump);if(!node)return notify('Сообщение ещё не загружено. Загрузите старую историю в чате.');$('#community-pins-dialog').close();node.scrollIntoView({behavior:'smooth',block:'center'});return;}
+ if(button.dataset.pinJump){const id=button.dataset.pinJump,node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===id);$('#community-pins-dialog').close();closeMessageSearch();if(node)node.scrollIntoView({behavior:'smooth',block:'center'});else await showMessageContext(context.roomId,id);return;}
  const community=communities.find(c=>c.id===context.communityId && c.channels.includes(context.roomId));if(!community || community.can_manage_pins!==true || !window.confirm('Открепить сообщение? Само сообщение останется в чате.'))return;
  if(pinDialogContext!==context || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId || !communities.some(c=>c.id===context.communityId && c.can_manage_pins===true && c.channels.includes(context.roomId)))return;
  setBusy(button,true);try{const {error}=await client.rpc('set_community_message_pin',{p_room_id:context.roomId,p_message_id:button.dataset.pinRemove,p_pinned:false});if(error)throw error;if(pinDialogContext===context && user?.id===context.userId && mediaCacheEpoch===context.epoch && activeRoom?.id===context.roomId)await loadCommunityPins(context);}catch(error){if(pinDialogContext===context && user?.id===context.userId && mediaCacheEpoch===context.epoch)fail(error);}finally{setBusy(button,false);}

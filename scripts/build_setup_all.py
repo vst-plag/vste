@@ -40,6 +40,7 @@ parts = [
     'upgrade_community_channel_order.sql',
     'upgrade_community_pins.sql',
     'upgrade_message_history_search.sql',
+    'upgrade_message_context.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.
