@@ -250,3 +250,6 @@ body.member-panel-narrow .community-side-members{width:195px}body.member-panel-n
 @media(max-width:1000px){body.member-panel-narrow .conversation.has-community-members #chat,body.member-panel-narrow .conversation.has-community-members #empty-state,body.member-panel-wide .conversation.has-community-members #chat,body.member-panel-wide .conversation.has-community-members #empty-state{width:100%}body.member-panel-narrow .community-side-members{width:min(195px,85%)}body.member-panel-wide .community-side-members{width:min(285px,85%)}}
 .account-details{margin:14px 0;color:#bdaab5;font-size:11px}.account-details strong{color:#ead9e2}
 .load-older-messages{flex:none;align-self:center;margin:8px 12px 0;padding:7px 12px;border:1px solid #624257;border-radius:8px;background:#35222d;color:#e7cfdb;font-size:11px}.load-older-messages:hover{background:#543347}
+/* Выбор сообщества не использует зелёную подсветку браузера или цвет кнопки создания. */
+.rail-channel,.rail-channel:hover,.rail-channel:active,.rail-channel.active{background-color:#59233c;-webkit-tap-highlight-color:transparent}
+.rail-channel:hover,.rail-channel.active{background-color:#7d234b;color:#fff}

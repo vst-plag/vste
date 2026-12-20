@@ -217,9 +217,28 @@ async function loadRooms() {
 }
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
-  const markup = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}">${c.avatar_url ? `<img class="community-icon" src="${escapeHTML(c.avatar_url)}" alt="" loading="lazy" decoding="async">` : `<span>${escapeHTML(initial(c.name))}</span>`}</button>`).join('');
-  if (servers.innerHTML !== markup) servers.innerHTML = markup;
+  // Не пересоздаём иконки при смене выбранного сообщества или обновлении чатов.
+  const old = new Map([...servers.children].map(node => [node.dataset.communityId,node]));
+  const wanted = new Set(); let position = servers.firstElementChild;
+  for(const community of communities){
+    const id=String(community.id); wanted.add(id); let button=old.get(id);
+    if(!button){button=document.createElement('button');button.type='button';button.className='rail-nav-button rail-channel';button.dataset.communityId=id;}
+    const name=community.name || '',active=selectedCommunityId===community.id;
+    button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));
+    button.title=name;button.setAttribute('aria-label',`Сообщество: ${name}`);
+    const image=button.querySelector('.community-icon');
+    if(community.avatar_url){
+      if(!image){const img=document.createElement('img');img.className='community-icon';img.alt='';img.loading='lazy';img.decoding='async';img.src=community.avatar_url;button.replaceChildren(img);}
+      else if(image.getAttribute('src')!==community.avatar_url)image.src=community.avatar_url;
+    }else if(!button.firstElementChild || button.firstElementChild.tagName!=='SPAN' || button.textContent!==initial(name)){
+      const label=document.createElement('span');label.textContent=initial(name);button.replaceChildren(label);
+    }
+    if(button!==position)servers.insertBefore(button,position);
+    position=button.nextElementSibling;
+  }
+  for(const node of [...servers.children])if(!wanted.has(node.dataset.communityId))node.remove();
 }
+
 // Список показывается только для выбранного сообщества; без вымышленных онлайн-статусов.
 let sideMembersCommunity=null,sideMembersLoadedAt=0,sideMembersVersion=0,sideMembersLoading=false;
 function syncCommunitySide(community){
