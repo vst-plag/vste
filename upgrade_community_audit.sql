@@ -3,7 +3,7 @@ begin;
 alter table public.community_moderation_log drop constraint if exists community_moderation_log_action_check;
 alter table public.community_moderation_log add constraint community_moderation_log_action_check check(action in (
  'ban','unban','member_join','member_leave','admin_grant','admin_revoke',
- 'role_create','role_delete','role_assign','role_unassign','text_create','text_delete','voice_create','voice_delete','settings_update'
+ 'role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','voice_create','voice_delete','settings_update'
 ));
 create index if not exists community_moderation_log_recent_idx on public.community_moderation_log(community_id,created_at desc,id desc);
 -- События фиксируются в той же транзакции, что и исходная операция. Исторические действия не восстанавливаются.
@@ -22,7 +22,14 @@ begin
   end if;
  elsif tg_table_name='community_custom_roles' then
   if tg_op='INSERT' then v_community:=new.community_id;v_action:='role_create';v_detail:=new.name;
-  else v_community:=old.community_id;v_action:='role_delete';v_detail:=old.name; end if;
+  elsif tg_op='DELETE' then v_community:=old.community_id;v_action:='role_delete';v_detail:=old.name;
+  else
+   if (to_jsonb(new)->'can_moderate') is distinct from (to_jsonb(old)->'can_moderate') then
+    v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_moderate')::boolean then ' — модерация включена' else ' — модерация отключена' end;
+   elsif new.name is distinct from old.name or new.color is distinct from old.color then
+    v_community:=new.community_id;v_action:='role_edit';v_detail:=new.name;
+   else return null; end if;
+  end if;
  elsif tg_table_name='community_role_assignments' then
   if tg_op='INSERT' then v_community:=new.community_id;v_target:=new.user_id;v_action:='role_assign';select name into v_role_name from public.community_custom_roles where id=new.role_id and community_id=new.community_id;
   else v_community:=old.community_id;v_target:=old.user_id;v_action:='role_unassign';select name into v_role_name from public.community_custom_roles where id=old.role_id and community_id=old.community_id; end if;
@@ -52,7 +59,7 @@ create trigger audit_community_settings after update on public.communities for e
 drop trigger if exists audit_community_members on public.community_members;
 create trigger audit_community_members after insert or update or delete on public.community_members for each row execute function public.audit_community_events();
 drop trigger if exists audit_community_roles on public.community_custom_roles;
-create trigger audit_community_roles after insert or delete on public.community_custom_roles for each row execute function public.audit_community_events();
+create trigger audit_community_roles after insert or update or delete on public.community_custom_roles for each row execute function public.audit_community_events();
 drop trigger if exists audit_community_assignments on public.community_role_assignments;
 create trigger audit_community_assignments after insert or delete on public.community_role_assignments for each row execute function public.audit_community_events();
 drop trigger if exists audit_community_text_create on public.community_channels;
