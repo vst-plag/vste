@@ -26,6 +26,8 @@ begin
   else
    if (to_jsonb(new)->'can_moderate') is distinct from (to_jsonb(old)->'can_moderate') then
     v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_moderate')::boolean then ' — модерация включена' else ' — модерация отключена' end;
+   elsif (to_jsonb(new)->'can_manage_channels') is distinct from (to_jsonb(old)->'can_manage_channels') then
+    v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_manage_channels')::boolean then ' — управление каналами включено' else ' — управление каналами отключено' end;
    elsif new.name is distinct from old.name or new.color is distinct from old.color then
     v_community:=new.community_id;v_action:='role_edit';v_detail:=new.name;
    else return null; end if;

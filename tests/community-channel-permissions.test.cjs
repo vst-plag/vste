@@ -1,0 +1,13 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync('app.js','utf8');
+const start=src.indexOf('function canManageCommunityChannels('),end=src.indexOf('\nfunction renderRooms()',start);
+assert(start>=0&&end>start);const ctx={user:{id:'manager'}};vm.createContext(ctx);vm.runInContext(src.slice(start,end),ctx);
+const helper=ctx.canManageCommunityChannels;
+assert(helper({owner_id:'manager'}));assert(helper({owner_id:'owner',can_manage_channels:true}));
+assert(!helper({owner_id:'owner',can_manage_channels:false}));assert(!helper({owner_id:'owner',can_manage_channels:'true'}));
+assert(!helper({owner_id:'manager'},'other'));assert(!helper(null));ctx.user=null;assert(!helper({owner_id:'manager'},'manager'));
+assert(src.includes("['invite','settings'].includes(action)&&c.owner_id!==user.id"));
+assert(src.includes("['channel','voice'].includes(action)&&!canManageCommunityChannels(c)"));
+assert(src.includes('data-channel-permission='));assert(src.includes("'set_custom_role_channel_management'"));
+assert(src.includes('communityDialogContext={userId:user?.id,epoch:mediaCacheEpoch,communityId:selectedCommunityId}'));
+console.log('Channel management UI: scope and account isolation OK');
