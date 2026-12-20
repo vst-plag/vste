@@ -1,0 +1,760 @@
+-- ТОЧКА: единая установка и обновление Supabase.
+-- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.
+-- Новый проект: создаёт базовую схему. Существующий: сохраняет данные и применяет обновления.
+-- Если базовая схема частично присутствует, выполнение остановится без изменений.
+-- Всё выполняется одной транзакцией. Этот файл не развёртывает TURN Edge Function.
+-- Создан автоматически: python3 scripts/build_setup_all.py
+begin;
+
+do $vste_bootstrap$
+declare v_count integer;
+begin
+  if to_regclass('auth.users') is null or to_regclass('storage.buckets') is null or to_regclass('storage.objects') is null then
+    raise exception 'Нужен проект Supabase с доступными Auth и Storage';
+  end if;
+  if not exists(select 1 from pg_publication where pubname='supabase_realtime') then
+    raise exception 'Не найдена публикация supabase_realtime';
+  end if;
+  select count(*) into v_count from unnest(array['profiles','rooms','room_members','messages']) n
+    where to_regclass('public.' || n) is not null;
+  if v_count = 0 then
+    execute $vste_base$
+-- Запускайте целиком в SQL Editor нового проекта Supabase.
+create extension if not exists pgcrypto;
+
+create table public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  nickname text not null check (char_length(trim(nickname)) between 2 and 40),
+  created_at timestamptz not null default now()
+);
+create table public.rooms (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(trim(name)) between 1 and 80),
+  type text not null check (type in ('direct', 'group', 'channel')),
+  created_by uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table public.room_members (
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  joined_at timestamptz not null default now(),
+  primary key (room_id, user_id)
+);
+create table public.messages (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  content text not null check (char_length(trim(content)) between 1 and 4000),
+  created_at timestamptz not null default now()
+);
+create index messages_room_created_idx on public.messages(room_id, created_at desc);
+create index room_members_user_idx on public.room_members(user_id);
+
+create function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into public.profiles(id, nickname)
+  values (new.id, left(coalesce(nullif(trim(new.raw_user_meta_data->>'nickname'), ''), split_part(new.email, '@', 1)), 40));
+  return new;
+end $$;
+create trigger on_auth_user_created after insert on auth.users
+for each row execute function public.handle_new_user();
+
+-- SECURITY DEFINER предотвращает рекурсию политик room_members.
+create function public.is_room_member(p_room_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists(select 1 from public.room_members where room_id = p_room_id and user_id = auth.uid());
+$$;
+create function public.can_send_message(p_room_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists(select 1 from public.rooms r join public.room_members m on m.room_id = r.id
+    where r.id = p_room_id and m.user_id = auth.uid()
+      and (r.type <> 'channel' or r.created_by = auth.uid()));
+$$;
+revoke all on function public.is_room_member(uuid) from public, anon;
+revoke all on function public.can_send_message(uuid) from public, anon;
+grant execute on function public.is_room_member(uuid), public.can_send_message(uuid) to authenticated;
+
+alter table public.profiles enable row level security;
+alter table public.rooms enable row level security;
+alter table public.room_members enable row level security;
+alter table public.messages enable row level security;
+-- Профили доступны авторизованным пользователям для поиска и приглашения.
+create policy "profiles_read" on public.profiles for select to authenticated using (true);
+create policy "profiles_update_own" on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+create policy "rooms_read_members" on public.rooms for select to authenticated using (public.is_room_member(id));
+create policy "members_read_members" on public.room_members for select to authenticated using (public.is_room_member(room_id));
+create policy "messages_read_members" on public.messages for select to authenticated using (public.is_room_member(room_id));
+create policy "messages_insert_members" on public.messages for insert to authenticated
+  with check (sender_id = auth.uid() and public.can_send_message(room_id));
+
+-- Создание комнаты и участников атомарно; прямые чаты не дублируются.
+create function public.create_room(p_type text, p_name text, p_members uuid[]) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare v_uid uuid := auth.uid(); v_id uuid; v_members uuid[]; v_other uuid;
+begin
+  if v_uid is null then raise exception 'Требуется авторизация'; end if;
+  if p_type is null or p_type not in ('direct', 'group', 'channel') then raise exception 'Неверный тип комнаты'; end if;
+  select coalesce(array_agg(distinct x), array[]::uuid[]) into v_members
+    from unnest(coalesce(p_members, array[]::uuid[])) x where x is not null and x <> v_uid;
+  if cardinality(v_members) > 100 then raise exception 'Максимум 100 приглашённых'; end if;
+  if exists(select 1 from unnest(v_members) x where not exists(select 1 from public.profiles where id = x)) then
+    raise exception 'Пользователь не найден';
+  end if;
+  if p_type = 'direct' then
+    if cardinality(v_members) <> 1 then raise exception 'Выберите одного собеседника'; end if;
+    v_other := v_members[1];
+    perform pg_advisory_xact_lock(hashtextextended(least(v_uid::text, v_other::text) || greatest(v_uid::text, v_other::text), 0));
+    select r.id into v_id from public.rooms r
+      where r.type = 'direct' and exists(select 1 from public.room_members where room_id = r.id and user_id = v_uid)
+      and exists(select 1 from public.room_members where room_id = r.id and user_id = v_other) limit 1;
+    if v_id is not null then return v_id; end if;
+    p_name := 'Личный чат';
+  elsif char_length(trim(coalesce(p_name, ''))) not between 1 and 80 then
+    raise exception 'Название должно содержать от 1 до 80 символов';
+  end if;
+  insert into public.rooms(name, type, created_by) values(trim(p_name), p_type, v_uid) returning id into v_id;
+  insert into public.room_members(room_id, user_id) values(v_id, v_uid);
+  insert into public.room_members(room_id, user_id) select v_id, x from unnest(v_members) x;
+  return v_id;
+end $$;
+revoke all on function public.create_room(text, text, uuid[]) from public, anon;
+grant execute on function public.create_room(text, text, uuid[]) to authenticated;
+
+-- Добавляем таблицы в публикацию, если их ещё нет.
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages') then
+    alter publication supabase_realtime add table public.messages;
+  end if;
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'room_members') then
+    alter publication supabase_realtime add table public.room_members;
+  end if;
+end $$;
+
+$vste_base$;
+  elsif v_count <> 4 then
+    raise exception 'Базовая схема создана частично. Остановлено без изменений: проверьте profiles, rooms, room_members и messages.';
+  elsif to_regprocedure('public.is_room_member(uuid)') is null
+     or to_regprocedure('public.can_send_message(uuid)') is null
+     or to_regprocedure('public.create_room(text,text,uuid[])') is null then
+    raise exception 'Базовые таблицы есть, но не найдены функции исходной схемы. Остановлено без изменений.';
+  end if;
+end
+$vste_bootstrap$;
+
+-- ===== upgrade_calls_files.sql =====
+-- Обновление существующей базы мессенджера. Выполните целиком в SQL Editor.
+alter table public.messages add column if not exists file_path text;
+alter table public.messages add column if not exists file_name text;
+alter table public.messages add column if not exists file_type text;
+
+-- Путь файла строго привязан к комнате и отправителю. Тексты старых сообщений сохраняются.
+alter table public.messages drop constraint if exists messages_file_valid;
+alter table public.messages add constraint messages_file_valid check (
+  (file_path is null and file_name is null and file_type is null) or
+  (file_path is not null and file_name is not null and file_type is not null
+   and file_path ~ ('^' || room_id::text || '/' || sender_id::text || '/[0-9a-f-]+$')
+   and char_length(file_name) between 1 and 255 and char_length(file_type) <= 100)
+);
+
+insert into storage.buckets (id, name, public, file_size_limit)
+values ('chat-files', 'chat-files', false, 26214400)
+on conflict (id) do update set public = false, file_size_limit = 26214400;
+
+-- Осторожно преобразуем сегмент пути, чтобы посторонние файлы не вызывали ошибку cast.
+create or replace function public.file_room_id(path text) returns uuid
+language sql immutable set search_path = public as $$
+  select case when split_part(path, '/', 1) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    then split_part(path, '/', 1)::uuid else null end;
+$$;
+drop policy if exists chat_files_read on storage.objects;
+create policy chat_files_read on storage.objects for select to authenticated using (
+  bucket_id = 'chat-files' and public.is_room_member(public.file_room_id(name))
+);
+drop policy if exists chat_files_insert on storage.objects;
+create policy chat_files_insert on storage.objects for insert to authenticated with check (
+  bucket_id = 'chat-files' and split_part(name, '/', 2) = auth.uid()::text
+  and split_part(name, '/', 3) ~ '^[0-9a-f-]+$' and split_part(name, '/', 4) = ''
+  and public.can_send_message(public.file_room_id(name))
+);
+drop policy if exists chat_files_delete on storage.objects;
+create policy chat_files_delete on storage.objects for delete to authenticated using (
+  bucket_id = 'chat-files' and split_part(name, '/', 2) = auth.uid()::text
+  and public.can_send_message(public.file_room_id(name))
+);
+
+-- Сигнализация WebRTC: читать сигналы может только получатель, отправлять — только участник личного чата.
+create table if not exists public.call_signals (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  call_id uuid not null,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  recipient_id uuid not null references public.profiles(id) on delete cascade,
+  kind text not null check (kind in ('offer', 'answer', 'ice', 'hangup', 'decline')),
+  payload jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+alter table public.call_signals enable row level security;
+drop policy if exists call_signals_read on public.call_signals;
+create policy call_signals_read on public.call_signals for select to authenticated using (recipient_id = auth.uid() and public.is_room_member(room_id));
+drop policy if exists call_signals_send on public.call_signals;
+create policy call_signals_send on public.call_signals for insert to authenticated with check (
+  sender_id = auth.uid() and recipient_id <> auth.uid() and public.is_room_member(room_id)
+  and exists (select 1 from public.rooms r where r.id = room_id and r.type = 'direct')
+  and exists (select 1 from public.room_members m where m.room_id = call_signals.room_id and m.user_id = recipient_id)
+  and pg_column_size(payload) < 65536
+);
+do $$ begin
+  if not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'call_signals') then
+    alter publication supabase_realtime add table public.call_signals;
+  end if;
+end $$;
+
+-- ===== upgrade_channel_members.sql =====
+-- Выполните в SQL Editor существующего проекта после supabase.sql.
+-- Функция не удаляет пользователей, сообщения или комнаты.
+create or replace function public.add_channel_members(p_room_id uuid, p_members uuid[])
+returns integer
+language plpgsql security definer set search_path = public as $$
+declare
+  v_uid uuid := auth.uid();
+  v_members uuid[];
+  v_existing integer;
+  v_new integer;
+  v_added integer;
+begin
+  if v_uid is null then raise exception 'Требуется авторизация'; end if;
+  -- Блокируем строку, чтобы параллельные приглашения не превысили лимит.
+  perform 1 from public.rooms
+    where id = p_room_id and type = 'channel' and created_by = v_uid
+    for update;
+  if not found then raise exception 'Добавлять участников может только создатель канала'; end if;
+
+  select coalesce(array_agg(distinct x), array[]::uuid[]) into v_members
+    from unnest(coalesce(p_members, array[]::uuid[])) x
+    where x is not null and x <> v_uid;
+  if cardinality(v_members) = 0 then raise exception 'Выберите пользователей'; end if;
+  if cardinality(v_members) > 100 then raise exception 'За один раз можно пригласить не более 100 пользователей'; end if;
+  if exists (select 1 from unnest(v_members) x
+    where not exists (select 1 from public.profiles where id = x)) then
+    raise exception 'Пользователь не найден';
+  end if;
+  select count(*) into v_existing from public.room_members where room_id = p_room_id;
+  select count(*) into v_new from unnest(v_members) x
+    where not exists (select 1 from public.room_members where room_id = p_room_id and user_id = x);
+  if v_existing + v_new > 101 then raise exception 'В канале может быть не более 101 участника, включая создателя'; end if;
+  insert into public.room_members (room_id, user_id)
+    select p_room_id, x from unnest(v_members) x
+    on conflict (room_id, user_id) do nothing;
+  get diagnostics v_added = row_count;
+  return v_added;
+end;
+$$;
+revoke all on function public.add_channel_members(uuid, uuid[]) from public, anon;
+grant execute on function public.add_channel_members(uuid, uuid[]) to authenticated;
+
+-- ===== upgrade_channel_roles.sql =====
+-- Выполните в Supabase SQL Editor после основной схемы и upgrade_channel_members.sql.
+-- Существующие участники сохраняются и получают роль member.
+alter table public.room_members add column if not exists role text not null default 'member';
+alter table public.room_members drop constraint if exists room_members_role_check;
+alter table public.room_members add constraint room_members_role_check check (role in ('member', 'admin'));
+
+-- Политика сообщений и политика загрузки файлов уже используют эту функцию.
+create or replace function public.can_send_message(p_room_id uuid) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.rooms r
+    join public.room_members m on m.room_id = r.id
+    where r.id = p_room_id and m.user_id = auth.uid()
+      and (r.type <> 'channel' or r.created_by = auth.uid() or m.role = 'admin')
+  );
+$$;
+
+-- Только создатель может назначать и снимать администраторов.
+create or replace function public.set_channel_admin(p_room_id uuid, p_user_id uuid, p_is_admin boolean)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_uid uuid := auth.uid();
+begin
+  if v_uid is null then raise exception 'Требуется авторизация'; end if;
+  perform 1 from public.rooms where id = p_room_id and type = 'channel' and created_by = v_uid for update;
+  if not found then raise exception 'Назначать администраторов может только создатель канала'; end if;
+  if p_user_id is null or p_user_id = v_uid or p_is_admin is null then raise exception 'Неверный участник или роль'; end if;
+  update public.room_members set role = case when p_is_admin then 'admin' else 'member' end
+    where room_id = p_room_id and user_id = p_user_id;
+  if not found then raise exception 'Участник не найден'; end if;
+end;
+$$;
+
+-- Создатель удаляет любого, кроме себя; администратор — только обычных участников.
+create or replace function public.remove_channel_member(p_room_id uuid, p_user_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare v_uid uuid := auth.uid(); v_owner uuid; v_actor_role text; v_target_role text;
+begin
+  if v_uid is null then raise exception 'Требуется авторизация'; end if;
+  select created_by into v_owner from public.rooms where id = p_room_id and type = 'channel' for update;
+  if not found then raise exception 'Канал не найден'; end if;
+  select role into v_actor_role from public.room_members where room_id = p_room_id and user_id = v_uid;
+  if v_actor_role is null or (v_uid <> v_owner and v_actor_role <> 'admin') then
+    raise exception 'Недостаточно прав для удаления участников';
+  end if;
+  if p_user_id is null or p_user_id = v_owner or p_user_id = v_uid then raise exception 'Нельзя удалить создателя или самого себя'; end if;
+  select role into v_target_role from public.room_members where room_id = p_room_id and user_id = p_user_id;
+  if v_target_role is null then raise exception 'Участник не найден'; end if;
+  if v_uid <> v_owner and v_target_role = 'admin' then raise exception 'Администратор не может удалить другого администратора'; end if;
+  delete from public.room_members where room_id = p_room_id and user_id = p_user_id;
+end;
+$$;
+revoke all on function public.set_channel_admin(uuid, uuid, boolean) from public, anon;
+revoke all on function public.remove_channel_member(uuid, uuid) from public, anon;
+grant execute on function public.set_channel_admin(uuid, uuid, boolean) to authenticated;
+grant execute on function public.remove_channel_member(uuid, uuid) to authenticated;
+
+-- ===== upgrade_profile_customization.sql =====
+-- Выполните целиком в SQL Editor после основной схемы. Старые аккаунты и чаты сохраняются.
+alter table public.profiles add column if not exists username text;
+alter table public.profiles add column if not exists avatar_color text not null default '#7775f8';
+alter table public.profiles add column if not exists accent_color text not null default '#7775f8';
+alter table public.profiles drop constraint if exists profiles_username_format;
+alter table public.profiles add constraint profiles_username_format check (username is null or username ~ '^[a-z0-9_]{3,24}$');
+alter table public.profiles drop constraint if exists profiles_avatar_color_format;
+alter table public.profiles add constraint profiles_avatar_color_format check (avatar_color ~ '^#[0-9a-fA-F]{6}$');
+alter table public.profiles drop constraint if exists profiles_accent_color_format;
+alter table public.profiles add constraint profiles_accent_color_format check (accent_color ~ '^#[0-9a-fA-F]{6}$');
+create unique index if not exists profiles_username_unique on public.profiles (username) where username is not null;
+
+-- Новые аккаунты сохраняют имя пользователя из регистрации. Старые могут выбрать его в профиле.
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare v_nickname text; v_username text;
+begin
+  v_nickname := left(coalesce(nullif(trim(new.raw_user_meta_data->>'nickname'), ''), split_part(coalesce(new.email, ''), '@', 1)), 40);
+  if char_length(trim(v_nickname)) < 2 then v_nickname := 'Участник'; end if;
+  v_username := nullif(lower(trim(new.raw_user_meta_data->>'username')), '');
+  insert into public.profiles(id, nickname, username) values (new.id, v_nickname, v_username);
+  return new;
+end $$;
+
+-- ===== upgrade_profile_avatars.sql =====
+-- Выполните после upgrade_profile_customization.sql. Существующие профили сохраняются.
+alter table public.profiles add column if not exists avatar_path text;
+alter table public.profiles drop constraint if exists profiles_avatar_path_check;
+alter table public.profiles add constraint profiles_avatar_path_check check (
+  avatar_path is null or avatar_path ~ ('^' || id::text || '/[0-9a-f-]+$')
+);
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('profile-avatars', 'profile-avatars', false, 3145728, array['image/jpeg','image/png','image/webp','image/gif'])
+on conflict (id) do update set public = false, file_size_limit = 3145728,
+  allowed_mime_types = array['image/jpeg','image/png','image/webp','image/gif'];
+
+drop policy if exists profile_avatars_read on storage.objects;
+create policy profile_avatars_read on storage.objects for select to authenticated
+using (bucket_id = 'profile-avatars');
+drop policy if exists profile_avatars_insert on storage.objects;
+create policy profile_avatars_insert on storage.objects for insert to authenticated with check (
+  bucket_id = 'profile-avatars' and split_part(name, '/', 1) = auth.uid()::text
+  and split_part(name, '/', 2) ~ '^[0-9a-f-]+$' and split_part(name, '/', 3) = ''
+);
+drop policy if exists profile_avatars_delete on storage.objects;
+create policy profile_avatars_delete on storage.objects for delete to authenticated using (
+  bucket_id = 'profile-avatars' and split_part(name, '/', 1) = auth.uid()::text
+);
+
+-- ===== upgrade_group_calls.sql =====
+-- Выполните в SQL Editor после upgrade_calls_files.sql. Существующие звонки и данные сохраняются.
+alter table public.call_signals drop constraint if exists call_signals_kind_check;
+alter table public.call_signals add constraint call_signals_kind_check check (kind in (
+  'offer', 'answer', 'ice', 'hangup', 'decline',
+  'group_invite', 'group_join', 'group_presence', 'group_offer', 'group_answer',
+  'group_ice', 'group_leave', 'group_decline'
+));
+
+-- Сигналы возможны только между участниками соответствующего личного чата или группы.
+drop policy if exists call_signals_send on public.call_signals;
+create policy call_signals_send on public.call_signals for insert to authenticated with check (
+  sender_id = auth.uid() and recipient_id <> auth.uid() and public.is_room_member(room_id)
+  and exists (
+    select 1 from public.rooms r where r.id = call_signals.room_id and (
+      (r.type = 'direct' and call_signals.kind in ('offer','answer','ice','hangup','decline'))
+      or (r.type = 'group' and call_signals.kind in ('group_invite','group_join','group_presence','group_offer','group_answer','group_ice','group_leave','group_decline')
+       and (select count(*) from public.room_members gm where gm.room_id = r.id) between 2 and 4)
+    )
+  )
+  and exists (select 1 from public.room_members m where m.room_id = call_signals.room_id and m.user_id = recipient_id)
+  and pg_column_size(payload) < 65536
+);
+
+-- ===== upgrade_communities.sql =====
+-- Выполните после upgrade_channel_roles.sql. Существующие каналы не изменяются.
+
+create table if not exists public.communities (
+  id uuid primary key default gen_random_uuid(),
+  name text not null check (char_length(trim(name)) between 1 and 80),
+  owner_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.community_members (
+  community_id uuid not null references public.communities(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  primary key (community_id,user_id)
+);
+create table if not exists public.community_channels (
+  community_id uuid not null references public.communities(id) on delete cascade,
+  room_id uuid primary key references public.rooms(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.communities enable row level security;
+alter table public.community_members enable row level security;
+alter table public.community_channels enable row level security;
+-- Чтение через функцию ограничено участниками. Прямых политик записи нет.
+create or replace function public.list_my_communities() returns jsonb
+language sql stable security definer set search_path=public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.name,'owner_id',c.owner_id,
+    'channels',coalesce((select jsonb_agg(cc.room_id order by cc.created_at, cc.room_id) from public.community_channels cc where cc.community_id=c.id),'[]'::jsonb)) order by c.created_at), '[]'::jsonb)
+  from public.communities c join public.community_members m on m.community_id=c.id where m.user_id=auth.uid();
+$$;
+create or replace function public.create_community_channel(p_community_id uuid,p_name text) returns uuid
+language plpgsql security definer set search_path=public as $$
+declare v_room uuid; v_owner uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or v_owner is distinct from auth.uid() then raise exception 'Создавать каналы может только владелец сообщества'; end if;
+  if p_name is null or char_length(trim(p_name)) not between 1 and 80 then raise exception 'Название должно содержать от 1 до 80 символов'; end if;
+  if (select count(*) from public.community_channels where community_id=p_community_id) >= 50 then raise exception 'Не более 50 каналов в сообществе'; end if;
+  insert into public.rooms(name,type,created_by) values(trim(p_name),'channel',v_owner) returning id into v_room;
+  insert into public.community_channels(community_id,room_id) values(p_community_id,v_room);
+  insert into public.room_members(room_id,user_id) select v_room,user_id from public.community_members where community_id=p_community_id;
+  return v_room;
+end $$;
+create or replace function public.create_community(p_name text) returns uuid
+language plpgsql security definer set search_path=public as $$
+declare v_id uuid;
+begin
+  if auth.uid() is null then raise exception 'Требуется авторизация'; end if;
+  if p_name is null or char_length(trim(p_name)) not between 1 and 80 then raise exception 'Название должно содержать от 1 до 80 символов'; end if;
+  insert into public.communities(name,owner_id) values(trim(p_name),auth.uid()) returning id into v_id;
+  insert into public.community_members values(v_id,auth.uid());
+  perform public.create_community_channel(v_id,'общий');
+  return v_id;
+end $$;
+create or replace function public.add_community_members(p_community_id uuid,p_members uuid[]) returns integer
+language plpgsql security definer set search_path=public as $$
+declare v_owner uuid; v_members uuid[]; v_added integer;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or v_owner is distinct from auth.uid() then raise exception 'Приглашать может только владелец сообщества'; end if;
+  select coalesce(array_agg(distinct x),array[]::uuid[]) into v_members from unnest(coalesce(p_members,array[]::uuid[])) x where x is not null;
+  if cardinality(v_members)=0 or cardinality(v_members)>100 then raise exception 'Выберите от 1 до 100 пользователей'; end if;
+  if exists(select 1 from unnest(v_members) x where not exists(select 1 from public.profiles where id=x)) then raise exception 'Пользователь не найден'; end if;
+  if (select count(*) from public.community_members where community_id=p_community_id) + (select count(*) from unnest(v_members) x where not exists(select 1 from public.community_members where community_id=p_community_id and user_id=x)) > 101 then raise exception 'Не более 101 участника'; end if;
+  insert into public.community_members(community_id,user_id) select p_community_id,x from unnest(v_members) x on conflict do nothing;
+  get diagnostics v_added = row_count;
+  insert into public.room_members(room_id,user_id) select cc.room_id,x from public.community_channels cc cross join unnest(v_members) x where cc.community_id=p_community_id on conflict do nothing;
+  return v_added;
+end $$;
+-- Старые функции управления каналами не должны менять участников отдельного канала сервера.
+do $$ begin
+  if to_regprocedure('public.add_channel_members_legacy(uuid,uuid[])') is null then alter function public.add_channel_members(uuid,uuid[]) rename to add_channel_members_legacy; end if;
+  if to_regprocedure('public.remove_channel_member_legacy(uuid,uuid)') is null then alter function public.remove_channel_member(uuid,uuid) rename to remove_channel_member_legacy; end if;
+  if to_regprocedure('public.set_channel_admin_legacy(uuid,uuid,boolean)') is null then alter function public.set_channel_admin(uuid,uuid,boolean) rename to set_channel_admin_legacy; end if;
+end $$;
+revoke all on function public.add_channel_members_legacy(uuid,uuid[]), public.remove_channel_member_legacy(uuid,uuid), public.set_channel_admin_legacy(uuid,uuid,boolean) from public, anon, authenticated;
+create or replace function public.add_channel_members(p_room_id uuid,p_members uuid[]) returns integer language plpgsql security definer set search_path=public as $$ begin
+  if exists(select 1 from public.community_channels where room_id=p_room_id) then raise exception 'Приглашайте участников в сообщество'; end if;
+  return public.add_channel_members_legacy(p_room_id,p_members);
+end $$;
+create or replace function public.remove_channel_member(p_room_id uuid,p_user_id uuid) returns void language plpgsql security definer set search_path=public as $$ begin
+  if exists(select 1 from public.community_channels where room_id=p_room_id) then raise exception 'Участники управляются на уровне сообщества'; end if;
+  perform public.remove_channel_member_legacy(p_room_id,p_user_id);
+end $$;
+create or replace function public.set_channel_admin(p_room_id uuid,p_user_id uuid,p_is_admin boolean) returns void language plpgsql security definer set search_path=public as $$ begin
+  if exists(select 1 from public.community_channels where room_id=p_room_id) then raise exception 'Роли отдельных каналов сообщества не поддерживаются'; end if;
+  perform public.set_channel_admin_legacy(p_room_id,p_user_id,p_is_admin);
+end $$;
+create or replace function public.can_send_message(p_room_id uuid) returns boolean language sql stable security definer set search_path=public as $$
+  select exists(select 1 from public.rooms r join public.room_members m on m.room_id=r.id where r.id=p_room_id and m.user_id=auth.uid()
+    and (r.type <> 'channel' or r.created_by=auth.uid() or m.role='admin' or exists(select 1 from public.community_channels cc join public.community_members cm on cm.community_id=cc.community_id where cc.room_id=r.id and cm.user_id=auth.uid())));
+$$;
+revoke all on function public.list_my_communities(), public.create_community(text), public.create_community_channel(uuid,text), public.add_community_members(uuid,uuid[]), public.add_channel_members(uuid,uuid[]), public.remove_channel_member(uuid,uuid), public.set_channel_admin(uuid,uuid,boolean) from public, anon;
+grant execute on function public.list_my_communities(), public.create_community(text), public.create_community_channel(uuid,text), public.add_community_members(uuid,uuid[]), public.add_channel_members(uuid,uuid[]), public.remove_channel_member(uuid,uuid), public.set_channel_admin(uuid,uuid,boolean) to authenticated;
+
+-- ===== upgrade_community_settings_deletion.sql =====
+-- Выполните после upgrade_communities.sql. Данные не удаляются при установке.
+
+alter table public.communities add column if not exists description text not null default '';
+alter table public.communities add column if not exists avatar_path text;
+alter table public.communities drop constraint if exists communities_description_length;
+alter table public.communities add constraint communities_description_length check (char_length(description) <= 500);
+alter table public.communities drop constraint if exists communities_avatar_path_check;
+alter table public.communities add constraint communities_avatar_path_check check (avatar_path is null or avatar_path ~ ('^' || owner_id::text || '/[0-9a-f-]+$'));
+
+create or replace function public.list_my_communities() returns jsonb language sql stable security definer set search_path=public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.name,'owner_id',c.owner_id,'description',c.description,'avatar_path',c.avatar_path,
+    'channels',coalesce((select jsonb_agg(cc.room_id order by cc.created_at,cc.room_id) from public.community_channels cc where cc.community_id=c.id),'[]'::jsonb)) order by c.created_at),'[]'::jsonb)
+  from public.communities c join public.community_members m on m.community_id=c.id where m.user_id=auth.uid();
+$$;
+create or replace function public.update_community_settings(p_community_id uuid,p_name text,p_description text,p_avatar_path text) returns void
+language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null then raise exception 'Требуется авторизация'; end if;
+  if p_name is null or char_length(trim(p_name)) not between 1 and 80 then raise exception 'Название должно содержать от 1 до 80 символов'; end if;
+  if p_description is null or char_length(p_description)>500 then raise exception 'Описание не должно превышать 500 символов'; end if;
+  if p_avatar_path is not null and (p_avatar_path !~ ('^' || auth.uid()::text || '/[0-9a-f-]+$') or not exists(select 1 from storage.objects where bucket_id='profile-avatars' and name=p_avatar_path)) then raise exception 'Иконка не найдена'; end if;
+  update public.communities set name=trim(p_name),description=trim(p_description),avatar_path=p_avatar_path where id=p_community_id and owner_id=auth.uid();
+  if not found then raise exception 'Изменять сообщество может только владелец'; end if;
+end $$;
+-- Личный чат может удалить любой его участник; группу — только создатель.
+create or replace function public.delete_conversation(p_room_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_type text; v_owner uuid;
+begin
+  if auth.uid() is null then raise exception 'Требуется авторизация'; end if;
+  select type,created_by into v_type,v_owner from public.rooms where id=p_room_id for update;
+  if not found or v_type not in ('direct','group') or not exists(select 1 from public.room_members where room_id=p_room_id and user_id=auth.uid()) then raise exception 'Чат не найден или нет доступа'; end if;
+  if v_type='group' and v_owner<>auth.uid() then raise exception 'Удалить группу может только её создатель'; end if;
+  delete from public.rooms where id=p_room_id;
+end $$;
+create or replace function public.delete_community_channel(p_room_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_community uuid; v_owner uuid;
+begin
+  select cc.community_id into v_community from public.community_channels cc where cc.room_id=p_room_id;
+  if v_community is null then raise exception 'Канал не найден'; end if;
+  select owner_id into v_owner from public.communities where id=v_community for update;
+  if v_owner is distinct from auth.uid() or auth.uid() is null then raise exception 'Удалить канал может только владелец сообщества'; end if;
+  delete from public.rooms where id=p_room_id and exists(select 1 from public.community_channels where community_id=v_community and room_id=p_room_id);
+  if not found then raise exception 'Канал не найден'; end if;
+end $$;
+create or replace function public.delete_community(p_community_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_owner uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or v_owner is distinct from auth.uid() or auth.uid() is null then raise exception 'Удалить сообщество может только владелец'; end if;
+  delete from public.rooms where id in (select room_id from public.community_channels where community_id=p_community_id);
+  delete from public.communities where id=p_community_id;
+end $$;
+revoke all on function public.update_community_settings(uuid,text,text,text), public.delete_conversation(uuid), public.delete_community_channel(uuid), public.delete_community(uuid) from public,anon;
+grant execute on function public.update_community_settings(uuid,text,text,text), public.delete_conversation(uuid), public.delete_community_channel(uuid), public.delete_community(uuid) to authenticated;
+
+-- ===== upgrade_voice_invites.sql =====
+-- Выполнить после upgrade_group_calls.sql, upgrade_communities.sql и upgrade_community_settings_deletion.sql.
+
+create table if not exists public.community_voice_channels (
+  community_id uuid not null references public.communities(id) on delete cascade,
+  room_id uuid primary key references public.rooms(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table if not exists public.community_invites (
+  token uuid primary key default gen_random_uuid(),
+  community_id uuid not null references public.communities(id) on delete cascade,
+  expires_at timestamptz not null
+);
+create table if not exists public.voice_sessions (
+  room_id uuid not null references public.community_voice_channels(room_id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  session_id uuid not null,
+  expires_at timestamptz not null,
+  primary key(room_id,user_id)
+);
+alter table public.community_voice_channels enable row level security;
+alter table public.community_invites enable row level security;
+alter table public.voice_sessions enable row level security;
+
+create or replace function public.list_my_communities() returns jsonb language sql stable security definer set search_path=public as $$
+  select coalesce(jsonb_agg(jsonb_build_object('id',c.id,'name',c.name,'owner_id',c.owner_id,'description',c.description,'avatar_path',c.avatar_path,
+    'channels',coalesce((select jsonb_agg(cc.room_id order by cc.created_at,cc.room_id) from public.community_channels cc where cc.community_id=c.id),'[]'::jsonb),
+    'voice_channels',coalesce((select jsonb_agg(vc.room_id order by vc.created_at,vc.room_id) from public.community_voice_channels vc where vc.community_id=c.id),'[]'::jsonb)) order by c.created_at),'[]'::jsonb)
+  from public.communities c join public.community_members m on m.community_id=c.id where m.user_id=auth.uid();
+$$;
+create or replace function public.create_community_voice(p_community_id uuid,p_name text) returns uuid language plpgsql security definer set search_path=public as $$
+declare v_owner uuid; v_room uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or auth.uid() is null or v_owner<>auth.uid() then raise exception 'Создавать голосовые каналы может только владелец'; end if;
+  if p_name is null or char_length(trim(p_name)) not between 1 and 80 then raise exception 'Название должно содержать от 1 до 80 символов'; end if;
+  if (select count(*) from public.community_voice_channels where community_id=p_community_id)>=20 then raise exception 'Не более 20 голосовых каналов'; end if;
+  insert into public.rooms(name,type,created_by) values(trim(p_name),'group',v_owner) returning id into v_room;
+  insert into public.community_voice_channels(community_id,room_id) values(p_community_id,v_room);
+  insert into public.room_members(room_id,user_id) select v_room,user_id from public.community_members where community_id=p_community_id;
+  return v_room;
+end $$;
+-- Приглашение также добавляет нового участника во все голосовые комнаты.
+create or replace function public.sync_community_voice_members() returns trigger language plpgsql security definer set search_path=public as $$
+begin
+  insert into public.room_members(room_id,user_id) select room_id,new.user_id from public.community_voice_channels where community_id=new.community_id on conflict do nothing;
+  return new;
+end $$;
+drop trigger if exists community_voice_sync on public.community_members;
+create trigger community_voice_sync after insert on public.community_members for each row execute function public.sync_community_voice_members();
+create or replace function public.create_community_invite(p_community_id uuid) returns uuid language plpgsql security definer set search_path=public as $$
+declare v_owner uuid; v_token uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or auth.uid() is null or v_owner<>auth.uid() then raise exception 'Создавать приглашения может только владелец'; end if;
+  delete from public.community_invites where community_id=p_community_id;
+  insert into public.community_invites(community_id,expires_at) values(p_community_id,now()+interval '7 days') returning token into v_token;
+  return v_token;
+end $$;
+create or replace function public.join_community_invite(p_token uuid) returns uuid language plpgsql security definer set search_path=public as $$
+declare v_community uuid;
+begin
+  if auth.uid() is null then raise exception 'Для вступления войдите в аккаунт'; end if;
+  select community_id into v_community from public.community_invites where token=p_token and expires_at>now();
+  if v_community is null then raise exception 'Приглашение недействительно или истекло'; end if;
+  perform 1 from public.communities where id=v_community for update;
+  -- Проверяем повторно после блокировки: владелец мог отозвать ссылку.
+  if not exists(select 1 from public.community_invites where token=p_token and community_id=v_community and expires_at>now()) then raise exception 'Приглашение недействительно или истекло'; end if;
+  if not exists(select 1 from public.community_members where community_id=v_community and user_id=auth.uid()) then
+    if (select count(*) from public.community_members where community_id=v_community)>=101 then raise exception 'Сообщество заполнено'; end if;
+    insert into public.community_members(community_id,user_id) values(v_community,auth.uid());
+    insert into public.room_members(room_id,user_id) select room_id,auth.uid() from public.community_channels where community_id=v_community on conflict do nothing;
+  end if;
+  return v_community;
+end $$;
+-- Лимит до четырёх одновременно. Блокировка канала делает проверку атомарной.
+create or replace function public.join_voice_channel(p_room_id uuid,p_session_id uuid) returns jsonb language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null or p_session_id is null then raise exception 'Требуется авторизация'; end if;
+  perform 1 from public.community_voice_channels where room_id=p_room_id for update;
+  if not found or not exists(select 1 from public.room_members where room_id=p_room_id and user_id=auth.uid()) then raise exception 'Нет доступа к голосовому каналу'; end if;
+  delete from public.voice_sessions where room_id=p_room_id and expires_at<=now();
+  if exists(select 1 from public.voice_sessions where room_id=p_room_id and user_id=auth.uid()) then raise exception 'Вы уже вошли в этот канал на другом устройстве'; end if;
+  if (select count(*) from public.voice_sessions where room_id=p_room_id)>=4 then raise exception 'В голосовом канале уже 4 участника'; end if;
+  insert into public.voice_sessions values(p_room_id,auth.uid(),p_session_id,now()+interval '90 seconds');
+  return public.voice_channel_roster(p_room_id);
+end $$;
+create or replace function public.voice_channel_roster(p_room_id uuid) returns jsonb language plpgsql stable security definer set search_path=public as $$
+begin
+  if auth.uid() is null or not exists(select 1 from public.room_members where room_id=p_room_id and user_id=auth.uid()) then raise exception 'Нет доступа к голосовому каналу'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id',s.user_id,'name',p.nickname,'profile',jsonb_build_object('nickname',p.nickname,'avatar_color',p.avatar_color,'avatar_path',p.avatar_path))) from public.voice_sessions s join public.profiles p on p.id=s.user_id where s.room_id=p_room_id and s.expires_at>now()),'[]'::jsonb);
+end $$;
+create or replace function public.heartbeat_voice_channel(p_room_id uuid,p_session_id uuid) returns jsonb language plpgsql security definer set search_path=public as $$
+begin
+  update public.voice_sessions set expires_at=now()+interval '90 seconds' where room_id=p_room_id and user_id=auth.uid() and session_id=p_session_id and expires_at>now() and exists(select 1 from public.room_members where room_id=p_room_id and user_id=auth.uid());
+  if not found then raise exception 'Подключение к голосовому каналу истекло'; end if;
+  return public.voice_channel_roster(p_room_id);
+end $$;
+create or replace function public.leave_voice_channel(p_room_id uuid,p_session_id uuid) returns void language sql security definer set search_path=public as $$
+  delete from public.voice_sessions where room_id=p_room_id and user_id=auth.uid() and session_id=p_session_id;
+$$;
+create or replace function public.voice_signal_allowed(p_room_id uuid,p_recipient uuid) returns boolean language sql stable security definer set search_path=public as $$
+  select exists(select 1 from public.voice_sessions a join public.voice_sessions b on a.room_id=b.room_id where a.room_id=p_room_id and a.user_id=auth.uid() and b.user_id=p_recipient and a.expires_at>now() and b.expires_at>now());
+$$;
+create or replace function public.is_community_voice(p_room_id uuid) returns boolean language sql stable security definer set search_path=public as $$ select exists(select 1 from public.community_voice_channels where room_id=p_room_id); $$;
+drop policy if exists call_signals_send on public.call_signals;
+create policy call_signals_send on public.call_signals for insert to authenticated with check (
+ sender_id=auth.uid() and recipient_id<>auth.uid() and public.is_room_member(room_id)
+ and exists(select 1 from public.room_members m where m.room_id=call_signals.room_id and m.user_id=recipient_id)
+ and exists(select 1 from public.rooms r where r.id=call_signals.room_id and (
+   (r.type='direct' and call_signals.kind in ('offer','answer','ice','hangup','decline')) or
+   (r.type='group' and not public.is_community_voice(r.id) and call_signals.kind in ('group_invite','group_join','group_presence','group_offer','group_answer','group_ice','group_leave','group_decline') and (select count(*) from public.room_members gm where gm.room_id=r.id) between 2 and 4)
+   or (r.type='group' and call_signals.kind in ('group_join','group_presence','group_offer','group_answer','group_ice','group_leave') and public.voice_signal_allowed(r.id,recipient_id))
+ )) and pg_column_size(payload)<65536
+);
+create or replace function public.delete_community_voice(p_room_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_id uuid; v_owner uuid;
+begin
+  select community_id into v_id from public.community_voice_channels where room_id=p_room_id;
+  select owner_id into v_owner from public.communities where id=v_id for update;
+  if v_owner is null or auth.uid() is null or v_owner<>auth.uid() then raise exception 'Удалить канал может только владелец'; end if;
+  delete from public.rooms where id=p_room_id and exists(select 1 from public.community_voice_channels where room_id=p_room_id and community_id=v_id);
+  if not found then raise exception 'Канал не найден'; end if;
+end $$;
+create or replace function public.delete_community(p_community_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_owner uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or auth.uid() is null or v_owner<>auth.uid() then raise exception 'Удалить сообщество может только владелец'; end if;
+  delete from public.rooms where id in (select room_id from public.community_channels where community_id=p_community_id union select room_id from public.community_voice_channels where community_id=p_community_id);
+  delete from public.communities where id=p_community_id;
+end $$;
+revoke all on function public.create_community_voice(uuid,text), public.create_community_invite(uuid), public.join_community_invite(uuid), public.join_voice_channel(uuid,uuid), public.voice_channel_roster(uuid), public.heartbeat_voice_channel(uuid,uuid), public.leave_voice_channel(uuid,uuid), public.voice_signal_allowed(uuid,uuid), public.delete_community_voice(uuid), public.sync_community_voice_members(), public.is_community_voice(uuid) from public,anon;
+grant execute on function public.create_community_voice(uuid,text), public.create_community_invite(uuid), public.join_community_invite(uuid), public.join_voice_channel(uuid,uuid), public.voice_channel_roster(uuid), public.heartbeat_voice_channel(uuid,uuid), public.leave_voice_channel(uuid,uuid), public.voice_signal_allowed(uuid,uuid), public.delete_community_voice(uuid), public.is_community_voice(uuid) to authenticated;
+
+-- ===== upgrade_discord_features.sql =====
+-- Выполните после upgrade_voice_invites.sql. Существующие сообщения и сообщества сохраняются.
+
+alter table public.messages add column if not exists reply_to uuid references public.messages(id) on delete set null;
+alter table public.messages add column if not exists edited_at timestamptz;
+create table if not exists public.message_reactions (
+  message_id uuid not null references public.messages(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  emoji text not null check (emoji in ('👍','❤️','😂','🎉')),
+  primary key(message_id,user_id,emoji)
+);
+alter table public.message_reactions enable row level security;
+drop policy if exists reactions_read on public.message_reactions;
+create policy reactions_read on public.message_reactions for select to authenticated using (
+  exists(select 1 from public.messages m where m.id=message_id and public.is_room_member(m.room_id))
+);
+create or replace function public.validate_message_reply() returns trigger language plpgsql security definer set search_path=public as $$
+begin
+  if TG_OP='INSERT' then new.edited_at := null; end if;
+  if new.reply_to is not null and not exists(select 1 from public.messages where id=new.reply_to and room_id=new.room_id) then raise exception 'Сообщение для ответа не найдено в этом чате'; end if;
+  return new;
+end $$;
+drop trigger if exists message_reply_check on public.messages;
+create trigger message_reply_check before insert or update of reply_to,room_id on public.messages for each row execute function public.validate_message_reply();
+create or replace function public.edit_message(p_message_id uuid,p_content text) returns void language plpgsql security definer set search_path=public as $$
+begin
+  if auth.uid() is null or p_content is null or char_length(trim(p_content)) not between 1 and 4000 then raise exception 'Введите сообщение длиной до 4000 символов'; end if;
+  update public.messages set content=trim(p_content),edited_at=now() where id=p_message_id and sender_id=auth.uid() and public.can_send_message(room_id);
+  if not found then raise exception 'Редактировать можно только свои сообщения в доступном чате'; end if;
+end $$;
+create or replace function public.toggle_message_reaction(p_message_id uuid,p_emoji text) returns boolean language plpgsql security definer set search_path=public as $$
+declare v_added boolean;
+begin
+  if auth.uid() is null or p_emoji not in ('👍','❤️','😂','🎉') or p_emoji is null then raise exception 'Недопустимая реакция'; end if;
+  if not exists(select 1 from public.messages where id=p_message_id and public.is_room_member(room_id)) then raise exception 'Сообщение недоступно'; end if;
+  -- Блокировка исключает гонку двух переключений одного пользователя.
+  perform 1 from public.messages where id=p_message_id for update;
+  delete from public.message_reactions where message_id=p_message_id and user_id=auth.uid() and emoji=p_emoji;
+  if found then return false; end if;
+  insert into public.message_reactions(message_id,user_id,emoji) values(p_message_id,auth.uid(),p_emoji);
+  return true;
+end $$;
+revoke all on function public.edit_message(uuid,text), public.toggle_message_reaction(uuid,text), public.validate_message_reply() from public,anon;
+grant execute on function public.edit_message(uuid,text), public.toggle_message_reaction(uuid,text) to authenticated;
+grant select on public.message_reactions to authenticated;
+do $$ begin
+  if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename='message_reactions') then
+    alter publication supabase_realtime add table public.message_reactions;
+  end if;
+end $$;
+
+-- Простая роль администратора: владелец назначает администраторов, они могут удалять обычных участников.
+alter table public.community_members add column if not exists role text not null default 'member';
+alter table public.community_members drop constraint if exists community_members_role_check;
+alter table public.community_members add constraint community_members_role_check check (role in ('member','admin'));
+create or replace function public.list_community_members(p_community_id uuid) returns jsonb language plpgsql stable security definer set search_path=public as $$
+begin
+  if auth.uid() is null or not exists(select 1 from public.community_members where community_id=p_community_id and user_id=auth.uid()) then raise exception 'Нет доступа к сообществу'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('id',m.user_id,'role',m.role,'name',p.nickname,'username',p.username,'avatar_path',p.avatar_path,'avatar_color',p.avatar_color) order by p.nickname) from public.community_members m join public.profiles p on p.id=m.user_id where m.community_id=p_community_id),'[]'::jsonb);
+end $$;
+create or replace function public.set_community_admin(p_community_id uuid,p_user_id uuid,p_admin boolean) returns void language plpgsql security definer set search_path=public as $$
+declare v_owner uuid;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or auth.uid() is null or v_owner<>auth.uid() then raise exception 'Назначать администраторов может только владелец'; end if;
+  if p_user_id is null or p_user_id=v_owner or p_admin is null then raise exception 'Неверный участник или роль'; end if;
+  update public.community_members set role=case when p_admin then 'admin' else 'member' end where community_id=p_community_id and user_id=p_user_id;
+  if not found then raise exception 'Участник не найден'; end if;
+end $$;
+create or replace function public.remove_community_member(p_community_id uuid,p_user_id uuid) returns void language plpgsql security definer set search_path=public as $$
+declare v_owner uuid; v_actor text; v_target text;
+begin
+  select owner_id into v_owner from public.communities where id=p_community_id for update;
+  if v_owner is null or auth.uid() is null then raise exception 'Сообщество недоступно'; end if;
+  select role into v_actor from public.community_members where community_id=p_community_id and user_id=auth.uid();
+  select role into v_target from public.community_members where community_id=p_community_id and user_id=p_user_id;
+  if v_actor is null or (v_owner<>auth.uid() and v_actor<>'admin') then raise exception 'Недостаточно прав'; end if;
+  if v_target is null or p_user_id=v_owner or p_user_id=auth.uid() or (v_owner<>auth.uid() and v_target='admin') then raise exception 'Нельзя удалить этого участника'; end if;
+  delete from public.voice_sessions where user_id=p_user_id and room_id in (select room_id from public.community_voice_channels where community_id=p_community_id);
+  delete from public.room_members where user_id=p_user_id and room_id in (select room_id from public.community_channels where community_id=p_community_id union select room_id from public.community_voice_channels where community_id=p_community_id);
+  delete from public.community_members where community_id=p_community_id and user_id=p_user_id;
+end $$;
+revoke all on function public.list_community_members(uuid), public.set_community_admin(uuid,uuid,boolean), public.remove_community_member(uuid,uuid) from public,anon;
+grant execute on function public.list_community_members(uuid), public.set_community_admin(uuid,uuid,boolean), public.remove_community_member(uuid,uuid) to authenticated;
+
+-- Обновить кэш PostgREST после изменения функций и таблиц.
+notify pgrst, 'reload schema';
+commit;
