@@ -25,6 +25,7 @@ parts = [
     'upgrade_custom_banners.sql',
     'upgrade_profile_details.sql',
     'upgrade_community_leave.sql',
+    'upgrade_community_moderation.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.

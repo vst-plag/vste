@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync('app.js','utf8');
+const start=src.indexOf('async function showCommunityMembers('), end=src.indexOf("\n$('#community-moderation-refresh')",start);
+assert(start>=0&&end>start);
+const elements=new Map();
+for(const id of ['#community-members-dialog','#community-members-list','#community-moderation','#community-ban-list','#community-moderation-log']) elements.set(id,{open:true,innerHTML:'',textContent:'',classList:{toggle(){}}});
+const calls=[];
+const ctx={membersCommunityId:'community',communityMembers:[],user:{id:'owner'},communities:[{id:'community',owner_id:'owner'}],resolveAvatar:async()=>{},avatarColor:()=> '#123456',avatarContents:()=>'',escapeHTML:v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'),$:id=>elements.get(id),client:{rpc:async(name)=>{calls.push(name);return name==='list_community_members'?{data:[{id:'owner',role:'member',name:'Owner'},{id:'member',role:'member',name:'<img>'}]}:{data:{bans:[{id:'bad',name:'<script>',reason:'<b>'}],log:[{actor:'<img>',target:'Test',action:'ban',reason:'',created_at:'2025-01-01'}]}}}}};
+vm.createContext(ctx);vm.runInContext(src.slice(start,end),ctx);
+(async()=>{await ctx.showCommunityMembers('community');assert(elements.get('#community-members-list').innerHTML.includes('data-community-action="ban"'));assert(!elements.get('#community-members-list').innerHTML.includes('<img>'));assert(!elements.get('#community-ban-list').innerHTML.includes('<script>'));assert(!elements.get('#community-moderation-log').innerHTML.includes('<img>'));assert.deepEqual(calls,['list_community_members','list_community_moderation']);console.log('Community moderation controls and escaped data: OK')})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1055,9 +1055,18 @@ async function showCommunityMembers(id) {
     const role = isOwner ? 'Владелец' : isAdmin ? 'Администратор' : 'Участник';
     const roleButton = owner && !isOwner ? `<button type="button" class="member-action" data-community-action="role" data-id="${escapeHTML(member.id)}" data-admin="${isAdmin}">${isAdmin ? 'Снять админа' : 'Сделать админом'}</button>` : '';
     const removeButton = member.id !== user.id && !isOwner && (owner || (actor?.role === 'admin' && !isAdmin)) ? `<button type="button" class="member-action danger" data-community-action="remove" data-id="${escapeHTML(member.id)}">Удалить</button>` : '';
-    return `<div class="member-row"><span class="avatar" style="background:${avatarColor(member.avatar_color)}">${avatarContents(member,member.name)}</span><div class="member-info"><strong>${escapeHTML(member.name || 'Участник')}</strong><small>${role}${member.username ? ' · @' + escapeHTML(member.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
+    const banButton = member.id !== user.id && !isOwner && (owner || (actor?.role === 'admin' && !isAdmin)) ? `<button type="button" class="member-action danger" data-community-action="ban" data-id="${escapeHTML(member.id)}">Заблокировать</button>` : '';
+    return `<div class="member-row"><span class="avatar" style="background:${avatarColor(member.avatar_color)}">${avatarContents(member,member.name)}</span><div class="member-info"><strong>${escapeHTML(member.name || 'Участник')}</strong><small>${role}${member.username ? ' · @' + escapeHTML(member.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}${banButton}</div></div>`;
   }).join('');
+  const canModerate=owner || actor?.role==='admin'; $('#community-moderation').classList.toggle('hidden',!canModerate); if(canModerate) await showCommunityModeration(id);
 }
+async function showCommunityModeration(id){
+ const {data,error}=await client.rpc('list_community_moderation',{p_community_id:id}); if(membersCommunityId!==id || !$('#community-members-dialog').open)return; if(error){$('#community-ban-list').textContent='Не удалось загрузить блокировки. Выполните актуальный setup_all.sql.';$('#community-moderation-log').textContent='';return;}
+ $('#community-ban-list').innerHTML=(data.bans||[]).map(b=>`<div class="moderation-row"><span><strong>${escapeHTML(b.name || 'Участник')}</strong>${b.reason ? `<small>${escapeHTML(b.reason)}</small>` : ''}</span><button type="button" class="member-action" data-unban-id="${escapeHTML(b.id)}">Разблокировать</button></div>`).join('') || '<p class="modal-hint">Нет блокировок.</p>';
+ $('#community-moderation-log').innerHTML=(data.log||[]).map(l=>`<div class="moderation-entry"><strong>${escapeHTML(l.actor)}</strong> ${l.action==='ban'?'заблокировал':'разблокировал'} <strong>${escapeHTML(l.target)}</strong><small>${escapeHTML(new Date(l.created_at).toLocaleString())}${l.reason ? ' · '+escapeHTML(l.reason):''}</small></div>`).join('') || '<p class="modal-hint">Пока нет действий.</p>';
+}
+$('#community-moderation-refresh').addEventListener('click',()=>{if(membersCommunityId)showCommunityModeration(membersCommunityId).catch(fail);});
+$('#community-ban-list').addEventListener('click',async e=>{const button=e.target.closest('[data-unban-id]'),id=membersCommunityId;if(!button||!id||button.disabled)return;if(!confirm('Разблокировать пользователя? Повторное вступление возможно по приглашению.'))return;setBusy(button,true);try{const {error}=await client.rpc('moderate_community_ban',{p_community_id:id,p_user_id:button.dataset.unbanId,p_ban:false,p_reason:''});if(error)throw error;await showCommunityModeration(id);notify('Пользователь разблокирован.');}catch(error){fail(error);}finally{setBusy(button,false);}});
 $('#community-members-open').addEventListener('click', () => {
   if (!selectedCommunityId) return; membersCommunityId = selectedCommunityId;
   $('#community-members-list').textContent = 'Загрузка...'; $('#community-members-dialog').showModal(); showCommunityMembers(membersCommunityId).catch(fail);
@@ -1067,14 +1076,15 @@ $('#community-members-dialog').addEventListener('close', () => { membersCommunit
 $('#community-members-list').addEventListener('click', async e => {
   const button = e.target.closest('[data-community-action]'), id = membersCommunityId; if (!button || !id) return;
   const member = communityMembers.find(m => m.id === button.dataset.id); if (!member) return;
-  const remove = button.dataset.communityAction === 'remove';
+  const remove = button.dataset.communityAction === 'remove', ban=button.dataset.communityAction === 'ban';
+  let reason=''; if(ban){reason=window.prompt(`Причина блокировки ${member.name || 'участника'} (необязательно, до 200 символов):`,'');if(reason===null)return;reason=reason.trim();if(reason.length>200)return notify('Причина — не более 200 символов.');if(!window.confirm('Заблокировать участника и удалить его из всех каналов сообщества? Сообщения сохранятся.'))return;}
   if (remove && !window.confirm(`Удалить ${member.name || 'участника'} из сообщества и всех его каналов?`)) return;
   setBusy(button,true);
   try {
-    const result = remove ? await client.rpc('remove_community_member',{p_community_id:id,p_user_id:member.id}) : await client.rpc('set_community_admin',{p_community_id:id,p_user_id:member.id,p_admin:button.dataset.admin !== 'true'});
+    const result = ban ? await client.rpc('moderate_community_ban',{p_community_id:id,p_user_id:member.id,p_ban:true,p_reason:reason}) : remove ? await client.rpc('remove_community_member',{p_community_id:id,p_user_id:member.id}) : await client.rpc('set_community_admin',{p_community_id:id,p_user_id:member.id,p_admin:button.dataset.admin !== 'true'});
     if (result.error) throw result.error;
     if (membersCommunityId === id) await showCommunityMembers(id);
-    await loadRooms(); notify(remove ? 'Участник удалён.' : 'Роль изменена.');
+    await loadRooms(); notify(ban ? 'Участник заблокирован.' : remove ? 'Участник удалён.' : 'Роль изменена.');
   } catch (error) { fail(error); } finally { setBusy(button,false); }
 });
 
