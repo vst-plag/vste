@@ -1,0 +1,10 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const source=fs.readFileSync('app.js','utf8');
+const start=source.indexOf('function callMediaConstraints('),end=source.indexOf('\nfunction configureAudioOutput(',start);
+const ctx={voiceSettings:{input:'mic',camera:'camera',noise:true,echo:false,gain:true}};
+vm.createContext(ctx);vm.runInContext(source.slice(start,end),ctx);
+let c=ctx.callMediaConstraints(true);assert.equal(c.audio.deviceId.exact,'mic');assert.equal(c.video.deviceId.exact,'camera');assert.equal(c.audio.echoCancellation,false);
+c=ctx.callMediaConstraints(false);assert.equal(c.video,false);ctx.voiceSettings.input='';c=ctx.callMediaConstraints(false);assert.equal(c.audio.deviceId,undefined);
+assert.ok(source.includes('navigator.mediaDevices.getUserMedia(callMediaConstraints(video))'));
+assert.ok(source.includes('navigator.mediaDevices.getUserMedia(callMediaConstraints(g.video))'));
+console.log('Voice device constraints apply to direct and group/voice calls: OK');

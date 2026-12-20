@@ -21,3 +21,11 @@ begin
   insert into public.profiles(id, nickname, username) values (new.id, v_nickname, v_username);
   return new;
 end $$;
+
+-- Дополнительные публичные поля профиля; существующие данные не изменяются.
+alter table public.profiles add column if not exists bio text not null default '';
+alter table public.profiles add column if not exists banner_color text not null default '#59233c';
+alter table public.profiles drop constraint if exists profiles_bio_length;
+alter table public.profiles add constraint profiles_bio_length check (char_length(bio) <= 500);
+alter table public.profiles drop constraint if exists profiles_banner_color_format;
+alter table public.profiles add constraint profiles_banner_color_format check (banner_color ~ '^#[0-9a-fA-F]{6}$');

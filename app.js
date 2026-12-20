@@ -98,6 +98,7 @@ function resetSession() {
   friends = []; friendsAvailable = false; friendsViewOpen = false; friendsTab = 'friends'; ++friendsVersion; $('#friends-view').classList.add('hidden');
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
+  if ($('#user-card-dialog').open) $('#user-card-dialog').close();
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
@@ -411,7 +412,7 @@ async function loadMessages(roomId) {
     const counts = countsFor(m);
     const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
-    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
+    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</button>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (lastMessageContentKey !== null) reconcileMessages(container,markup); else container.innerHTML = markup;
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
@@ -503,7 +504,7 @@ function renderFriends() {
         ? `<button type="button" class="friend-action accept" data-friend-action="accept" data-id="${id}" title="Принять заявку" aria-label="Принять заявку ${name}">✓</button><button type="button" class="friend-action danger" data-friend-action="decline" data-id="${id}" title="Отклонить заявку" aria-label="Отклонить заявку ${name}">×</button>`
         : `<button type="button" class="friend-action danger" data-friend-action="cancel" data-id="${id}" title="Отменить заявку" aria-label="Отменить заявку ${name}">×</button>`;
     const status = {friend:'Друг',incoming:'Входящая заявка',outgoing:'Заявка отправлена'}[f.status];
-    return `<div class="friend-row" data-friend-id="${id}"><span class="avatar friend-avatar" style="background:${avatarColor(f.avatar_color)}">${avatarContents(f,f.nickname)}</span><span class="friend-info"><strong>${name}</strong><small>${escapeHTML(f.username ? '@' + f.username : status)} · ${status}</small></span><span class="friend-actions">${actions}</span></div>`;
+    return `<div class="friend-row" data-friend-id="${id}"><button type="button" class="avatar friend-avatar" data-profile-id="${id}" aria-label="Открыть профиль" style="background:${avatarColor(f.avatar_color)}">${avatarContents(f,f.nickname)}</button><span class="friend-info"><strong>${name}</strong><small>${escapeHTML(f.username ? '@' + f.username : status)} · ${status}</small></span><span class="friend-actions">${actions}</span></div>`;
   }).join('') : `<div class="friends-empty">${friendsTab === 'friends' ? 'Здесь появятся твои друзья.' : friendsTab === 'incoming' ? 'Входящих заявок пока нет.' : 'Нет отправленных заявок.'}</div>`;
   // Сохраняем существующие фотографии при обновлении статусов и счётчиков.
   const container = $('#friends-list'), template = document.createElement('template'); template.innerHTML = markup;
@@ -689,14 +690,14 @@ function updateProfilePreview() {
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
   $('#preview-avatar').style.background = avatarColor(profile.avatar_color);
 }
-$('#profile-button').addEventListener('click', async () => {
+async function openSettings(tab = 'profile') {
   if (!profile) return;
   await resolveAvatar(profile);
   clearAvatarPreview(); $('#avatar-file').value = '';
   $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
-  $('#accent-color').value = themeColor(profile.accent_color);
-  updateProfilePreview(); $('#profile-dialog').showModal();
-});
+  $('#accent-color').value = themeColor(profile.accent_color); $('#profile-bio').value = profile.bio || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
+  updateProfilePreview(); showSettingsTab(tab); if (!$('#profile-dialog').open) $('#profile-dialog').showModal();
+}
 $('#close-profile').addEventListener('click', () => $('#profile-dialog').close());
 $('#profile-dialog').addEventListener('close', clearAvatarPreview);
 $('#avatar-file').addEventListener('change', e => {
@@ -756,7 +757,7 @@ $('#profile-form').addEventListener('submit', async e => {
       if (error) { uploadedPath = null; throw error; }
       avatar_path = uploadedPath;
     }
-    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, avatar_color:validColor(profile.avatar_color), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, bio:$('#profile-bio').value.trim(), banner_color:validColor($('#profile-banner').value), avatar_color:validColor(profile.avatar_color), accent_color:validColor($('#accent-color').value)}).eq('id', user.id).select().single();
     if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
     saved = true; profile = data; await resolveAvatar(profile); applyProfile(); $('#profile-dialog').close();
     if (previousPath && previousPath !== avatar_path) { avatarCache.delete(previousPath); await client.storage.from('profile-avatars').remove([previousPath]); }
@@ -1239,7 +1240,7 @@ function showCall(name, status, incoming = false) {
 async function setupPeer(video) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
   const current = call;
-  const stream = await navigator.mediaDevices.getUserMedia({audio:true, video});
+  const stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints(video));
   if (call !== current) { stream.getTracks().forEach(t => t.stop()); return null; }
   current.stream = stream; syncSidebarCall();
   const iceServers = await getIceServers();
@@ -1251,9 +1252,9 @@ async function setupPeer(video) {
     if (call !== current || !event.streams[0]) return;
     stopRinging(); const remote = event.streams[0];
     if (video) {
-      $('#remote-video').srcObject = remote;
+      $('#remote-video').srcObject = remote; configureAudioOutput($('#remote-video'));
       if (event.track?.kind === 'video') { $('#remote-video-placeholder').classList.add('hidden'); $('#remote-video').classList.remove('hidden'); }
-    } else $('#remote-audio').srcObject = remote;
+    } else { $('#remote-audio').srcObject = remote; configureAudioOutput($('#remote-audio')); }
   };
   pc.onicecandidate = event => { if (event.candidate && call === current) sendSignal('ice', event.candidate.toJSON()).catch(fail); };
   pc.onconnectionstatechange = () => {
@@ -1367,6 +1368,65 @@ window.visualViewport?.addEventListener('resize', positionDockedCall);
 if (window.ResizeObserver) new ResizeObserver(positionDockedCall).observe($('#call-stage'));
 
 // Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
+// Профили и локальные настройки устройств (без передачи deviceId на сервер).
+let voiceSettings = {input:'',output:'',camera:'',volume:100,noise:true,echo:true,gain:true};
+try { const saved=JSON.parse(localStorage.getItem('vste-voice-settings') || '{}'); for (const key of ['input','output','camera']) if (typeof saved[key]==='string' && saved[key].length<512) voiceSettings[key]=saved[key]; for (const key of ['noise','echo','gain']) if (typeof saved[key]==='boolean') voiceSettings[key]=saved[key]; if (Number.isFinite(saved.volume)) voiceSettings.volume=Math.max(0,Math.min(100,saved.volume)); } catch (_) {}
+let micTestStream=null, micTestContext=null, micTestFrame=null, micTestVersion=0, profileCardVersion=0;
+function saveVoiceSettings() { try { localStorage.setItem('vste-voice-settings',JSON.stringify(voiceSettings)); } catch (_) {} }
+function callMediaConstraints(video) { return {audio:{...(voiceSettings.input ? {deviceId:{exact:voiceSettings.input}} : {}),noiseSuppression:voiceSettings.noise,echoCancellation:voiceSettings.echo,autoGainControl:voiceSettings.gain},video:video ? (voiceSettings.camera ? {deviceId:{exact:voiceSettings.camera}} : true) : false}; }
+function configureAudioOutput(element) { element.volume=voiceSettings.volume/100; if (typeof element.setSinkId==='function') element.setSinkId(voiceSettings.output || '').catch(error=>{console.warn('Не удалось выбрать динамик',error); notify('Не удалось выбрать динамик: проверьте разрешение и настройки браузера.');}); }
+function refreshAudioOutputs() { document.querySelectorAll('#remote-video,#remote-audio,#group-remote-media video,#group-remote-media audio').forEach(configureAudioOutput); }
+function stopMicTest() { ++micTestVersion; if (micTestFrame!==null) cancelAnimationFrame(micTestFrame); micTestFrame=null; micTestStream?.getTracks().forEach(t=>t.stop()); micTestStream=null; if(micTestContext) micTestContext.close().catch(()=>{}); micTestContext=null; $('#voice-meter').value=0; $('#voice-test').textContent='Проверить микрофон'; }
+async function listVoiceDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) { $('#voice-test-status').textContent='Устройства недоступны: откройте сайт по HTTPS в поддерживаемом браузере.'; return; }
+  const devices=await navigator.mediaDevices.enumerateDevices();
+  for (const [kind,id,key] of [['audioinput','#voice-input','input'],['audiooutput','#voice-output','output'],['videoinput','#voice-camera','camera']]) {
+    const select=$(id); select.replaceChildren(new Option('По умолчанию',''));
+    const list=devices.filter(d=>d.kind===kind); list.forEach((d,i)=>select.add(new Option(d.label || `${kind==='audioinput'?'Микрофон':kind==='audiooutput'?'Динамик':'Камера'} ${i+1}`,d.deviceId)));
+    if (voiceSettings[key] && !list.some(d=>d.deviceId===voiceSettings[key])) select.add(new Option('Ранее выбранное устройство (недоступно)',voiceSettings[key]));
+    select.value=voiceSettings[key];
+  }
+  const output=$('#voice-output'); output.disabled=typeof HTMLMediaElement.prototype.setSinkId!=='function';
+  $('#voice-output-hint').textContent=output.disabled?'Выбор динамика не поддерживается этим браузером; используется системное устройство.':'Для выбора динамика браузер может запросить разрешение.';
+}
+function showSettingsTab(tab) { const isVoice=tab==='voice'; $('#profile-form').classList.toggle('hidden',isVoice); $('#voice-settings').classList.toggle('hidden',!isVoice); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (isVoice) listVoiceDevices().catch(console.warn); else stopMicTest(); }
+$('#settings-open').addEventListener('click',()=>openSettings().catch(fail));
+document.querySelectorAll('[data-settings-tab]').forEach(b=>b.addEventListener('click',()=>showSettingsTab(b.dataset.settingsTab)));
+$('#close-voice-settings').addEventListener('click',()=>$('#profile-dialog').close());
+$('#profile-dialog').addEventListener('close',stopMicTest);
+for (const [selector,key] of [['#voice-input','input'],['#voice-output','output'],['#voice-camera','camera']]) $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).value;saveVoiceSettings();if(key==='input')stopMicTest();if(key==='output')refreshAudioOutputs();});
+for (const [selector,key] of [['#voice-noise','noise'],['#voice-echo','echo'],['#voice-gain','gain']]) { $(selector).checked=voiceSettings[key]; $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).checked;saveVoiceSettings();stopMicTest();}); }
+$('#voice-volume').value=voiceSettings.volume; $('#voice-volume-value').textContent=voiceSettings.volume+'%';
+$('#voice-volume').addEventListener('input',()=>{voiceSettings.volume=Number($('#voice-volume').value);$('#voice-volume-value').textContent=voiceSettings.volume+'%';saveVoiceSettings();refreshAudioOutputs();});
+$('#voice-test').addEventListener('click',async()=>{
+  if (micTestStream) { stopMicTest(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) return notify('Для проверки откройте сайт по HTTPS и разрешите доступ к микрофону.');
+  const version=++micTestVersion; $('#voice-test').disabled=true;
+  try {
+    const stream=await navigator.mediaDevices.getUserMedia({audio:callMediaConstraints(false).audio,video:false});
+    if(version!==micTestVersion || !$('#profile-dialog').open || $('#voice-settings').classList.contains('hidden')) {stream.getTracks().forEach(t=>t.stop());return;}
+    micTestStream=stream; const AudioContextClass=window.AudioContext || window.webkitAudioContext; if(!AudioContextClass) throw new Error('Проверка уровня не поддерживается этим браузером.');
+    micTestContext=new AudioContextClass(); const analyser=micTestContext.createAnalyser(); analyser.fftSize=1024; micTestContext.createMediaStreamSource(stream).connect(analyser); const data=new Uint8Array(analyser.fftSize);
+    const tick=()=>{ if(!micTestStream)return; analyser.getByteTimeDomainData(data); let sum=0;for(const x of data)sum+=((x-128)/128)**2; $('#voice-meter').value=Math.min(1,Math.sqrt(sum/data.length)*4);micTestFrame=requestAnimationFrame(tick); }; tick();
+    $('#voice-test').textContent='Остановить проверку';$('#voice-test-status').textContent='Говорите в микрофон: индикатор показывает уровень. Звук не записывается и не отправляется.'; await listVoiceDevices();
+  } catch(error) { if(version===micTestVersion){stopMicTest();fail(error);} } finally {$('#voice-test').disabled=false;}
+});
+async function showUserCard(id) {
+  if(!user || !id)return; const version=++profileCardVersion;
+  const {data,error}=await client.from('profiles').select('*').eq('id',id).single(); if(error)throw error; await resolveAvatar(data); if(version!==profileCardVersion || !user)return;
+  $('#user-card-banner').style.background=validColor(data.banner_color || '#59233c');$('#user-card-avatar').style.background=avatarColor(data.avatar_color);$('#user-card-avatar').innerHTML=avatarContents(data,data.nickname);
+  $('#user-card-name').textContent=data.nickname;$('#user-card-username').textContent=usernameLabel(data.username);$('#user-card-bio').textContent=data.bio || 'Пока ничего не написано.';
+  $('#user-card-created').textContent=data.created_at ? new Date(data.created_at).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}) : 'Неизвестно';
+  $('#user-card-edit').classList.toggle('hidden',id!==user.id); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
+}
+$('#profile-button').addEventListener('click',()=>showUserCard(user?.id).catch(fail));
+$('#user-card-close').addEventListener('click',()=>$('#user-card-dialog').close());
+$('#user-card-dialog').addEventListener('close',()=>{profileCardVersion++;});
+$('#user-card-edit').addEventListener('click',()=>{$('#user-card-dialog').close();openSettings().catch(fail);});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-profile-id]');if(b)showUserCard(b.dataset.profileId).catch(fail);});
+$('#chat-avatar').addEventListener('click',()=>{if(activeRoom?.type==='direct'){const other=activeRoom.room_members.find(m=>m.user_id!==user.id);if(other)showUserCard(other.user_id).catch(fail);}});
+
+
 let groupCall = null;
 const MAX_GROUP_CALL_MEMBERS = 4;
 function createGroupState(room, id, video, initiator, incoming) {
@@ -1409,7 +1469,7 @@ function startGroupTimer(g) {
 }
 async function prepareGroupMedia(g) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Для звонков откройте сайт по HTTPS и разрешите доступ к устройствам.');
-  const stream = await navigator.mediaDevices.getUserMedia({audio:true,video:g.video});
+  const stream = await navigator.mediaDevices.getUserMedia(callMediaConstraints(g.video));
   if (groupCall !== g) { stream.getTracks().forEach(t => t.stop()); return false; }
   g.stream = stream; g.iceServers = await getIceServers();
   if (groupCall !== g) { stream.getTracks().forEach(t => t.stop()); return false; }
@@ -1456,7 +1516,7 @@ function makeGroupPeer(g, peerId) {
       }
       const name = document.createElement('small'); name.textContent = groupName(g, peerId); tile.appendChild(name); $('#group-remote-media').appendChild(tile);
     }
-    tile.querySelector('video,audio').srcObject = event.streams[0];
+    const remoteMedia = tile.querySelector('video,audio'); remoteMedia.srcObject = event.streams[0]; configureAudioOutput(remoteMedia);
   };
   pc.onconnectionstatechange = () => {
     if (groupCall !== g) return;
