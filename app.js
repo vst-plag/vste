@@ -52,6 +52,7 @@ const formatTime = (date) => {
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
+const pendingReactions = new Map();
 let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
@@ -97,7 +98,7 @@ function resetSession() {
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
-  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -264,6 +265,61 @@ async function loadReactionRows(messages) {
   }
   return {data:rows};
 }
+// Пока запрос сохраняется, показываем локальное состояние поверх серверного снимка.
+function reactionKey(roomId, messageId, emoji, userId) { return JSON.stringify([roomId,messageId,emoji,userId]); }
+function mergePendingReactions(rows, roomId, userId) {
+  const merged = rows.slice();
+  for (const entry of pendingReactions.values()) {
+    if (entry.roomId !== roomId || entry.userId !== userId) continue;
+    const index = merged.findIndex(r => r.message_id === entry.messageId && r.user_id === userId && r.emoji === entry.emoji);
+    if (entry.active && index === -1) merged.push({message_id:entry.messageId,user_id:userId,emoji:entry.emoji});
+    if (!entry.active && index !== -1) merged.splice(index,1);
+  }
+  return merged;
+}
+function setReactionChip(messageId, emoji, active, waiting = false) {
+  const message = [...$('#messages').querySelectorAll('.message')].find(el => el.dataset.messageId === messageId);
+  if (!message) return;
+  let container = message.querySelector('.message-reactions');
+  let chip = container && [...container.querySelectorAll('.reaction')].find(el => el.dataset.emoji === emoji);
+  const before = chip?.classList.contains('active') || false;
+  const count = Number(chip?.dataset.count || 0) + (before === active ? 0 : active ? 1 : -1);
+  if (count <= 0) { chip?.remove(); if (container && !container.children.length) container.remove(); return; }
+  if (!container) { container = document.createElement('div'); container.className = 'message-reactions'; const actions = message.querySelector('.message-actions'); message.insertBefore(container,actions); }
+  if (!chip) { chip = document.createElement('button'); chip.type = 'button'; chip.className = 'reaction'; chip.dataset.messageAction = 'reaction'; chip.dataset.id = messageId; chip.dataset.emoji = emoji; container.appendChild(chip); }
+  chip.dataset.count = String(count); chip.classList.toggle('active',active); chip.classList.toggle('pending',waiting);
+  chip.setAttribute('aria-busy',String(waiting)); chip.textContent = `${emoji} ${count}`;
+}
+async function toggleReactionInstant(roomId, messageId, emoji) {
+  if (!['👍','❤️','😂','🎉'].includes(emoji) || !user) return;
+  const userId = user.id, key = reactionKey(roomId,messageId,emoji,userId);
+  if (pendingReactions.has(key)) return;
+  const message = [...$('#messages').querySelectorAll('.message')].find(el => el.dataset.messageId === messageId);
+  const chip = message && [...message.querySelectorAll('.reaction')].find(el => el.dataset.emoji === emoji);
+  const previous = chip?.classList.contains('active') || false;
+  const entry = {roomId,messageId,emoji,userId,active:!previous}; pendingReactions.set(key,entry);
+  // Не позволяем запросу, начатому до нажатия, перезаписать новый вид.
+  ++messageLoadVersion; lastMessageRender = null; setReactionChip(messageId,emoji,entry.active,true);
+  try {
+    const {data,error} = await client.rpc('toggle_message_reaction',{p_message_id:messageId,p_emoji:emoji});
+    if (error) throw error;
+    if (pendingReactions.get(key) !== entry) return;
+    pendingReactions.delete(key);
+    if (activeRoom?.id === roomId && user?.id === userId) {
+      setReactionChip(messageId,emoji,typeof data === 'boolean' ? data : entry.active,false);
+      await loadMessages(roomId);
+    }
+  } catch (error) {
+    if (pendingReactions.get(key) === entry) {
+      pendingReactions.delete(key);
+      if (activeRoom?.id === roomId && user?.id === userId) {
+        setReactionChip(messageId,emoji,previous,false);
+        loadMessages(roomId).catch(console.error);
+      }
+      fail(error);
+    } else if (user?.id === userId) console.error(error);
+  }
+}
 function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
   const version = ++messageLoadVersion;
@@ -286,7 +342,7 @@ async function loadMessages(roomId) {
   if (reactionResult.error) { console.warn(reactionResult.error); features = false; }
   if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
   currentMessages = data; messageFeaturesAvailable = features; if (features && data.length) subscribeReactions();
-  const reactions = (reactionResult.data || []).slice().sort((a,b) => `${a.message_id}:${a.emoji}:${a.user_id}`.localeCompare(`${b.message_id}:${b.emoji}:${b.user_id}`));
+  const reactions = mergePendingReactions(reactionResult.data || [],roomId,user.id).sort((a,b) => `${a.message_id}:${a.emoji}:${a.user_id}`.localeCompare(`${b.message_id}:${b.emoji}:${b.user_id}`));
   const byId = new Map(data.map(m => [m.id,m])), reactionByMessage = new Map();
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
   const renderKey = JSON.stringify([roomId,data,attachments,reactions,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color]);
@@ -295,10 +351,10 @@ async function loadMessages(roomId) {
   container.innerHTML = data.length ? data.map((m, index) => {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
-    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}">${emoji} ${items.length}</button>` : ''; }).join('');
+    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
     const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
-    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
+    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   lastMessageRender = renderKey;
   if (nearBottom) container.scrollTop = container.scrollHeight;
@@ -381,6 +437,7 @@ $('#messages').addEventListener('click', async e => {
     if ($('#message-form').classList.contains('hidden')) return notify('В этом канале вы не можете писать.');
     replyMessage = {id:message.id,roomId}; $('#reply-label').textContent = `Ответ: ${message.profiles?.nickname || 'Участник'} · ${(message.content || message.file_name || 'Вложение').slice(0,80)}`; $('#reply-bar').classList.remove('hidden'); $('#message-input').focus(); return;
   }
+  if (button.dataset.messageAction === 'reaction') return toggleReactionInstant(roomId,message.id,button.dataset.emoji);
   let result;
   try {
     if (button.dataset.messageAction === 'edit') {
@@ -388,7 +445,7 @@ $('#messages').addEventListener('click', async e => {
       const content = window.prompt('Изменить сообщение:', message.content); if (content === null || content.trim() === message.content) return;
       if (!content.trim() || content.trim().length > 4000) return notify('Введите сообщение длиной до 4000 символов.');
       result = await client.rpc('edit_message',{p_message_id:message.id,p_content:content.trim()});
-    } else if (button.dataset.messageAction === 'reaction') result = await client.rpc('toggle_message_reaction',{p_message_id:message.id,p_emoji:button.dataset.emoji});
+    }
     if (result?.error) throw result.error;
     if (activeRoom?.id === roomId) await loadMessages(roomId);
   } catch (error) { fail(error); }
