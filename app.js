@@ -53,7 +53,7 @@ const formatTime = (date) => {
 };
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
 const pendingReactions = new Map();
-let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
+let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, lastMessageContentKey = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
 function fail(error) { console.error(error); notify(error?.message || 'Что-то пошло не так. Попробуйте ещё раз.'); }
@@ -98,7 +98,7 @@ function resetSession() {
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
-  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -246,7 +246,7 @@ async function openRoom(id) {
   if (activeRoom?.id !== id) clearReply();
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
-  lastMessageRender = null; updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
+  lastMessageRender = null; lastMessageContentKey = null; updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
   syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
   await loadMessages(id);
@@ -345,18 +345,33 @@ async function loadMessages(roomId) {
   const reactions = mergePendingReactions(reactionResult.data || [],roomId,user.id).sort((a,b) => `${a.message_id}:${a.emoji}:${a.user_id}`.localeCompare(`${b.message_id}:${b.emoji}:${b.user_id}`));
   const byId = new Map(data.map(m => [m.id,m])), reactionByMessage = new Map();
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
-  const renderKey = JSON.stringify([roomId,data,attachments,reactions,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color]);
+  const contentKey = JSON.stringify([roomId,data,attachments,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color]);
+  const renderKey = JSON.stringify([contentKey,reactions]);
   if (lastMessageRender === renderKey) return;
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+  const countsFor = m => ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
+  if (lastMessageContentKey === contentKey) {
+    // При обновлении только реакций не пересоздаём аватары и медиа в сообщениях.
+    const nodes = new Map([...container.querySelectorAll('.message')].map(el => [el.dataset.messageId,el]));
+    for (const m of data) {
+      const message = nodes.get(m.id); if (!message) continue;
+      const counts = countsFor(m); let reactionsEl = message.querySelector('.message-reactions');
+      if (!counts) { reactionsEl?.remove(); continue; }
+      if (!reactionsEl) { reactionsEl = document.createElement('div'); reactionsEl.className = 'message-reactions'; message.insertBefore(reactionsEl,message.querySelector('.message-actions')); }
+      if (reactionsEl.innerHTML !== counts) reactionsEl.innerHTML = counts;
+    }
+    lastMessageRender = renderKey;
+    return;
+  }
   container.innerHTML = data.length ? data.map((m, index) => {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
-    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
+    const counts = countsFor(m);
     const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
-  lastMessageRender = renderKey;
+  lastMessageRender = renderKey; lastMessageContentKey = contentKey;
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }
 
@@ -457,7 +472,8 @@ document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.ke
 // Никнейм виден в чатах, а уникальное имя пользователя помогает находить аккаунт.
 function applyProfile() {
   $('#profile-name').textContent = profile.nickname;
-  $('#profile-avatar').innerHTML = avatarContents(profile, profile.nickname);
+  const avatar = avatarContents(profile, profile.nickname);
+  if ($('#profile-avatar').innerHTML !== avatar) $('#profile-avatar').innerHTML = avatar;
   $('#profile-avatar').style.background = avatarColor(profile.avatar_color);
   document.documentElement.style.setProperty('--accent', themeColor(profile.accent_color));
 }
