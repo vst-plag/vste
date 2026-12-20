@@ -151,6 +151,7 @@ function resetSession() {
   if ($('#community-channel-settings-dialog').open) $('#community-channel-settings-dialog').close();
   if ($('#community-voice-settings-dialog').open) $('#community-voice-settings-dialog').close();
   if ($('#community-invite-link-dialog').open) $('#community-invite-link-dialog').close();
+  if ($('#community-invite-options-dialog').open) $('#community-invite-options-dialog').close();
   $('#community-invite-link').value='';
   mediaCacheEpoch++; channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
@@ -1317,17 +1318,29 @@ async function revokeCommunityInvites(id,button){
  if(user?.id!==uid || mediaCacheEpoch!==epoch || selectedCommunityId!==id || !communities.some(c=>c.id===id && canManageCommunityInvites(c,uid)))return;
  setBusy(button,true);try{const {data,error}=await client.rpc('revoke_community_invites',{p_community_id:id});if(error)throw error;if(user?.id===uid && mediaCacheEpoch===epoch)notify(data?'Ссылки-приглашения отозваны.':'Ссылок-приглашений не найдено.');}catch(error){if(user?.id===uid && mediaCacheEpoch===epoch)fail(error);}finally{setBusy(button,false);}
 }
-$('#community-copy-invite').addEventListener('click', async () => {
-  const c = communities.find(c => c.id === selectedCommunityId),uid=user?.id,epoch=mediaCacheEpoch,button=$('#community-copy-invite'); if (!canManageCommunityInvites(c,uid) || button.disabled) return;
-  if (!window.confirm('Создать ссылку на 7 дней? Предыдущая ссылка перестанет действовать.')) return;
-  if(user?.id!==uid || mediaCacheEpoch!==epoch || selectedCommunityId!==c.id || !communities.some(x=>x.id===c.id && canManageCommunityInvites(x,uid)))return;
-  setBusy(button,true);
-  try {
-    const {data,error} = await client.rpc('create_community_invite',{p_community_id:c.id}); if (error) throw error;
-    if(user?.id!==uid || mediaCacheEpoch!==epoch || selectedCommunityId!==c.id || !communities.some(x=>x.id===c.id && canManageCommunityInvites(x,uid)))return;
-    const url = new URL(location.href); url.hash = new URLSearchParams({invite:data}).toString();
-    $('#community-invite-link').value = url.toString(); if(!$('#community-invite-link-dialog').open)$('#community-invite-link-dialog').showModal();
-  } catch (error) { if(user?.id===uid && mediaCacheEpoch===epoch)fail(error); } finally { setBusy(button,false); }
+let inviteOptionsContext=null;
+$('#community-copy-invite').addEventListener('click', () => {
+ const c=communities.find(c=>c.id===selectedCommunityId),uid=user?.id,button=$('#community-copy-invite');
+ if(!canManageCommunityInvites(c,uid) || button.disabled)return;
+ inviteOptionsContext={id:c.id,uid,epoch:mediaCacheEpoch};
+ $('#community-invite-duration').value='604800';$('#community-invite-max-uses').value='0';
+ if(!$('#community-invite-options-dialog').open)$('#community-invite-options-dialog').showModal();
+});
+$('#community-invite-options-close').addEventListener('click',()=>$('#community-invite-options-dialog').close());
+$('#community-invite-options-form').addEventListener('submit',async e=>{
+ e.preventDefault();const context=inviteOptionsContext,button=e.submitter;
+ if(!context || !button || button.disabled || user?.id!==context.uid || mediaCacheEpoch!==context.epoch || selectedCommunityId!==context.id || !communities.some(c=>c.id===context.id && canManageCommunityInvites(c,context.uid)))return;
+ const duration=Number($('#community-invite-duration').value),maxUses=Number($('#community-invite-max-uses').value);
+ if(![1800,3600,21600,43200,86400,604800].includes(duration) || ![0,1,5,10,25,50,100].includes(maxUses))return notify('Проверьте параметры приглашения.');
+ if(!window.confirm('Создать ссылку? Предыдущая ссылка перестанет действовать.'))return;
+ if(user?.id!==context.uid || mediaCacheEpoch!==context.epoch || selectedCommunityId!==context.id || inviteOptionsContext!==context || !communities.some(c=>c.id===context.id && canManageCommunityInvites(c,context.uid)))return;
+ setBusy(button,true);
+ try{
+  const {data,error}=await client.rpc('create_community_invite_with_options',{p_community_id:context.id,p_duration_seconds:duration,p_max_uses:maxUses});if(error)throw error;
+  if(user?.id!==context.uid || mediaCacheEpoch!==context.epoch || selectedCommunityId!==context.id || inviteOptionsContext!==context || !communities.some(c=>c.id===context.id && canManageCommunityInvites(c,context.uid)))return;
+  $('#community-invite-options-dialog').close();const url=new URL(location.href);url.hash=new URLSearchParams({invite:data}).toString();
+  $('#community-invite-link').value=url.toString();if(!$('#community-invite-link-dialog').open)$('#community-invite-link-dialog').showModal();
+ }catch(error){if(user?.id===context.uid && mediaCacheEpoch===context.epoch){if(['PGRST202','42883'].includes(error.code))notify('Для настроек приглашений выполните актуальный setup_all.sql в Supabase.');else fail(error);}}finally{setBusy(button,false);}
 });
 $('#community-invite-link-close').addEventListener('click', () => $('#community-invite-link-dialog').close());
 $('#community-invite-link-copy').addEventListener('click', async () => {
