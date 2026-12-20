@@ -166,7 +166,8 @@ async function loadRooms() {
 }
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
-  servers.innerHTML = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}">${c.avatar_url ? `<img class="community-icon" src="${escapeHTML(c.avatar_url)}" alt="">` : `<span>${escapeHTML(initial(c.name))}</span>`}</button>`).join('');
+  const markup = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}">${c.avatar_url ? `<img class="community-icon" src="${escapeHTML(c.avatar_url)}" alt="">` : `<span>${escapeHTML(initial(c.name))}</span>`}</button>`).join('');
+  if (servers.innerHTML !== markup) servers.innerHTML = markup;
 }
 function renderRooms() {
   const query = $('#search').value.trim().toLocaleLowerCase();
@@ -320,6 +321,40 @@ async function toggleReactionInstant(roomId, messageId, emoji) {
     } else if (user?.id === userId) console.error(error);
   }
 }
+// Обновляем сообщения по идентификатору и заменяем только изменившиеся части.
+// Аватар и видео остаются в DOM при любых несвязанных обновлениях переписки.
+function reconcileMessages(container, markup) {
+  const template = document.createElement('template'); template.innerHTML = markup;
+  const previous = new Map([...container.children].filter(el => el.classList.contains('message')).map(el => [el.dataset.messageId,el]));
+  const wanted = new Set(); let position = container.firstElementChild;
+  for (const fresh of [...template.content.children]) {
+    let node = fresh;
+    if (fresh.classList.contains('message')) {
+      const id = fresh.dataset.messageId; wanted.add(id);
+      const old = previous.get(id);
+      if (old) {
+        old.className = fresh.className;
+        let childPosition = old.firstElementChild;
+        for (const incoming of [...fresh.children]) {
+          const name = incoming.classList[0];
+          let child = [...old.children].find(el => el.classList.contains(name));
+          if (child && child.outerHTML !== incoming.outerHTML) {
+            if (child === childPosition) childPosition = incoming;
+            child.replaceWith(incoming); child = incoming;
+          }
+          if (!child) child = incoming;
+          if (child !== childPosition) old.insertBefore(child,childPosition);
+          childPosition = child.nextElementSibling;
+        }
+        while (childPosition) { const next = childPosition.nextElementSibling; childPosition.remove(); childPosition = next; }
+        node = old;
+      }
+    }
+    if (node !== position) container.insertBefore(node,position);
+    position = node.nextElementSibling;
+  }
+  for (const el of [...container.children]) if (el.classList.contains('message') ? !wanted.has(el.dataset.messageId) : el !== container.firstElementChild || wanted.size > 0) el.remove();
+}
 function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
   const version = ++messageLoadVersion;
@@ -363,7 +398,7 @@ async function loadMessages(roomId) {
     lastMessageRender = renderKey;
     return;
   }
-  container.innerHTML = data.length ? data.map((m, index) => {
+  const markup = data.length ? data.map((m, index) => {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
@@ -371,6 +406,7 @@ async function loadMessages(roomId) {
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+  if (lastMessageContentKey !== null) reconcileMessages(container,markup); else container.innerHTML = markup;
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }

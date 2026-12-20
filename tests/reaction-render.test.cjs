@@ -13,6 +13,8 @@ const client={channel:()=>({on(){return this},subscribe(){return this}}),from(ta
 const ctx={client,user:{id:'me'},profile:{nickname:'Я'},activeRoom:{id:'room'},messageLoadVersion:0,lastMessageRender:null,lastMessageContentKey:null,currentMessages:[],messageFeaturesAvailable:false,reactionChannel:null,pendingReactions:new Map(),attachmentCache:new Map(),attachmentInFlight:new Map(),
   document:{createElement(){return {className:'',innerHTML:'',remove(){reactionNode=null}}}},$:()=>container,Map,Promise,console,escapeHTML:x=>String(x),avatarColor:()=>'',avatarContents:()=>'',resolveAvatar:async()=>{},cachedSignedUrl:async()=>'',formatTime:()=>'',renderAttachment:()=>''};
 vm.createContext(ctx);vm.runInContext(snippet,ctx);
+// This test targets reaction-only rendering; content reconciliation has its own DOM tests.
+ctx.reconcileMessages=(target,markup)=>{target.innerHTML=markup};
 (async()=>{
   await vm.runInContext("loadMessages('room')",ctx);assert.equal(writes,1,'initial message render');
   reactions=[{message_id:'m',user_id:'me',emoji:'👍'}];await vm.runInContext("loadMessages('room')",ctx);
