@@ -38,6 +38,7 @@ parts = [
     'upgrade_community_slowmode.sql',
     'upgrade_community_categories.sql',
     'upgrade_community_channel_order.sql',
+    'upgrade_community_pins.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.

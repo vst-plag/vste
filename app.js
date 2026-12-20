@@ -152,6 +152,8 @@ function resetSession() {
   if ($('#community-voice-settings-dialog').open) $('#community-voice-settings-dialog').close();
   if ($('#community-invite-link-dialog').open) $('#community-invite-link-dialog').close();
   if ($('#community-invite-options-dialog').open) $('#community-invite-options-dialog').close();
+  if ($('#community-pins-dialog').open) $('#community-pins-dialog').close();
+  $('#community-pins-list').replaceChildren();
   $('#community-invite-link').value='';
   mediaCacheEpoch++; collapsedCommunityCategories.clear(); channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
@@ -394,6 +396,7 @@ function updateChatHeader() {
   const slowmode=community ? channelDetailsByCommunity.get(community.id)?.slowmodes?.get(activeRoom.id) : 0;if(slowmode)$('#chat-subtitle').textContent+=` · Медленный режим: ${slowmode} сек.`;
   $('#chat-subtitle').title=topic || '';
   $('#community-channel-settings-open').classList.toggle('hidden',!canManageCommunityChannels(community));
+  $('#community-pins-open').classList.toggle('hidden',!community);
   const blockedDirect = activeRoom.type === 'direct' && directPermission.roomId === activeRoom.id && !directPermission.allowed;
   const canWrite = !blockedDirect && (!!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin');
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel' || !!community);
@@ -407,7 +410,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) { clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -551,9 +554,10 @@ async function loadMessages(roomId) {
   if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
   currentMessages = data; messageFeaturesAvailable = features; if (features && data.length) subscribeReactions();
   const reactions = mergePendingReactions(reactionResult.data || [],roomId,user.id).sort((a,b) => `${a.message_id}:${a.emoji}:${a.user_id}`.localeCompare(`${b.message_id}:${b.emoji}:${b.user_id}`));
+  const pinManager=typeof communities!=='undefined' && communities.some(c=>c.channels.includes(roomId) && c.can_manage_pins===true);
   const byId = new Map(data.map(m => [m.id,m])), reactionByMessage = new Map();
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
-  const contentKey = JSON.stringify([roomId,data,attachments,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color,typeof appPreferences==='undefined' || appPreferences.showImagePreviews]);
+  const contentKey = JSON.stringify([roomId,data,attachments,features,pinManager,profile?.nickname,profile?.avatar_url,profile?.avatar_color,typeof appPreferences==='undefined' || appPreferences.showImagePreviews]);
   const renderKey = JSON.stringify([contentKey,reactions]);
   if (lastMessageRender === renderKey) { if (typeof applyMessageSearch === 'function') applyMessageSearch(); return; }
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
@@ -576,7 +580,7 @@ async function loadMessages(roomId) {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
-    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${pinManager ? `<button type="button" data-message-action="pin" data-id="${escapeHTML(m.id)}" title="Закрепить сообщение" aria-label="Закрепить сообщение">📌</button>` : ''}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</button>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
@@ -780,6 +784,28 @@ $('#load-older-messages').addEventListener('click',async()=>{
  messagePageLimit+=100;setBusy(button,true);
  try{await loadMessages(roomId);if(activeRoom?.id===roomId)container.scrollTop=oldTop+(container.scrollHeight-oldHeight);}catch(error){if(activeRoom?.id===roomId)messagePageLimit=previous;fail(error);}finally{setBusy(button,false);}
 });
+let pinDialogContext=null,pinDialogVersion=0;
+async function loadCommunityPins(context){
+ const version=++pinDialogVersion, {data,error}=await client.rpc('list_community_pinned_messages',{p_room_id:context.roomId});
+ if(version!==pinDialogVersion || pinDialogContext!==context || !$('#community-pins-dialog').open || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId)return;
+ if(error)throw error;
+ const community=communities.find(c=>c.id===context.communityId && c.channels.includes(context.roomId));if(!community){$('#community-pins-list').textContent='Канал больше недоступен.';return;}
+ $('#community-pins-list').innerHTML=(data||[]).map(m=>`<article class="community-pin"><strong>${escapeHTML(m.author || 'Участник')}</strong><time>${escapeHTML(formatTime(m.created_at))}</time><p>${escapeHTML(m.content || m.file_name || 'Вложение')}</p>${m.file_name && m.content==='📎 Файл'?`<small>${escapeHTML(m.file_name)}</small>`:''}<div><button type="button" class="member-action" data-pin-jump="${escapeHTML(m.id)}">Показать в чате</button>${community.can_manage_pins===true?`<button type="button" class="member-action danger" data-pin-remove="${escapeHTML(m.id)}">Открепить</button>`:''}</div></article>`).join('') || '<p class="modal-hint">Закреплённых сообщений пока нет.</p>';
+}
+$('#community-pins-open').addEventListener('click',async()=>{
+ const roomId=activeRoom?.id,uid=user?.id,community=communities.find(c=>c.channels.includes(roomId)),button=$('#community-pins-open');if(!roomId || !uid || !community || button.disabled)return;
+ const context={roomId,userId:uid,epoch:mediaCacheEpoch,communityId:community.id};pinDialogContext=context;$('#community-pins-list').textContent='Загрузка…';if(!$('#community-pins-dialog').open)$('#community-pins-dialog').showModal();setBusy(button,true);
+ try{await loadCommunityPins(context);}catch(error){if(pinDialogContext===context && user?.id===uid && mediaCacheEpoch===context.epoch){$('#community-pins-list').textContent='Не удалось загрузить закреплённые сообщения.';if(['PGRST202','42883'].includes(error.code))notify('Для закреплений выполните актуальный setup_all.sql.');else fail(error);}}finally{setBusy(button,false);}
+});
+$('#community-pins-close').addEventListener('click',()=>$('#community-pins-dialog').close());
+$('#community-pins-dialog').addEventListener('close',()=>{pinDialogContext=null;++pinDialogVersion;$('#community-pins-list').replaceChildren();});
+$('#community-pins-list').addEventListener('click',async e=>{
+ const context=pinDialogContext,button=e.target.closest('[data-pin-jump],[data-pin-remove]');if(!context || !button || button.disabled || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId)return;
+ if(button.dataset.pinJump){const node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===button.dataset.pinJump);if(!node)return notify('Сообщение ещё не загружено. Загрузите старую историю в чате.');$('#community-pins-dialog').close();node.scrollIntoView({behavior:'smooth',block:'center'});return;}
+ const community=communities.find(c=>c.id===context.communityId && c.channels.includes(context.roomId));if(!community || community.can_manage_pins!==true || !window.confirm('Открепить сообщение? Само сообщение останется в чате.'))return;
+ if(pinDialogContext!==context || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId || !communities.some(c=>c.id===context.communityId && c.can_manage_pins===true && c.channels.includes(context.roomId)))return;
+ setBusy(button,true);try{const {error}=await client.rpc('set_community_message_pin',{p_room_id:context.roomId,p_message_id:button.dataset.pinRemove,p_pinned:false});if(error)throw error;if(pinDialogContext===context && user?.id===context.userId && mediaCacheEpoch===context.epoch && activeRoom?.id===context.roomId)await loadCommunityPins(context);}catch(error){if(pinDialogContext===context && user?.id===context.userId && mediaCacheEpoch===context.epoch)fail(error);}finally{setBusy(button,false);}
+});
 $('#cancel-reply').addEventListener('click', clearReply);
 $('#messages').addEventListener('click', async e => {
   const button = e.target.closest('[data-message-action]'), roomId = activeRoom?.id; if (!button || !roomId) return;
@@ -791,6 +817,12 @@ $('#messages').addEventListener('click', async e => {
   if (button.dataset.messageAction === 'reaction') return toggleReactionInstant(roomId,message.id,button.dataset.emoji);
   let result;
   try {
+    if (button.dataset.messageAction === 'pin') {
+      const uid=user?.id,epoch=mediaCacheEpoch,community=communities.find(c=>c.channels.includes(roomId));if(!uid || !community || community.can_manage_pins!==true || button.disabled)return;
+      if(!window.confirm('Закрепить сообщение для участников этого канала?'))return;
+      if(user?.id!==uid || mediaCacheEpoch!==epoch || activeRoom?.id!==roomId || !communities.some(c=>c.id===community.id && c.can_manage_pins===true && c.channels.includes(roomId)))return;
+      button.disabled=true;try{const {data,error}=await client.rpc('set_community_message_pin',{p_room_id:roomId,p_message_id:message.id,p_pinned:true});if(error)throw error;if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)notify(data?'Сообщение закреплено.':'Сообщение уже закреплено.');}finally{button.disabled=false;}return;
+    }
     if (button.dataset.messageAction === 'delete') {
       if (message.sender_id !== user.id || button.disabled) return;
       if (!window.confirm('Удалить сообщение для всех? Это нельзя отменить.' + (message.file_path ? ' Сам файл останется в хранилище и потребует отдельной очистки.' : ''))) return;
@@ -1299,7 +1331,7 @@ $('#community-custom-roles-content').addEventListener('click',async e=>{const bu
 async function showCommunityModeration(id){
  const {data,error}=await client.rpc('list_community_moderation',{p_community_id:id}); if(membersCommunityId!==id || !$('#community-members-dialog').open)return; if(error){$('#community-ban-list').textContent='Не удалось загрузить блокировки. Выполните актуальный setup_all.sql.';$('#community-moderation-log').textContent='';return;}
  $('#community-ban-list').innerHTML=(data.bans||[]).map(b=>`<div class="moderation-row"><span><strong>${escapeHTML(b.name || 'Участник')}</strong>${b.reason ? `<small>${escapeHTML(b.reason)}</small>` : ''}</span><button type="button" class="member-action" data-unban-id="${escapeHTML(b.id)}">Разблокировать</button></div>`).join('') || '<p class="modal-hint">Нет блокировок.</p>';
- const actionLabels={ban:'заблокировал',unban:'разблокировал',member_join:'добавил участника / участник вступил',member_leave:'участник вышел или был удалён',admin_grant:'назначил администратора',admin_revoke:'снял администратора',role_create:'создал роль',role_delete:'удалил роль',role_edit:'изменил название или цвет роли',role_permissions:'изменил права роли',role_assign:'назначил роль участнику',role_unassign:'снял роль участника',category_create:'создал категорию',category_edit:'изменил категорию',category_delete:'удалил категорию',category_move:'переместил канал',text_create:'создал текстовый канал',text_delete:'удалил текстовый канал',text_edit:'изменил текстовый канал',voice_create:'создал голосовой канал',voice_delete:'удалил голосовой канал',voice_edit:'изменил голосовой канал',invite_create:'создал ссылку-приглашение',invite_revoke:'отозвал приглашения',settings_update:'изменил настройки сообщества'};
+ const actionLabels={ban:'заблокировал',unban:'разблокировал',member_join:'добавил участника / участник вступил',member_leave:'участник вышел или был удалён',admin_grant:'назначил администратора',admin_revoke:'снял администратора',role_create:'создал роль',role_delete:'удалил роль',role_edit:'изменил название или цвет роли',role_permissions:'изменил права роли',role_assign:'назначил роль участнику',role_unassign:'снял роль участника',category_create:'создал категорию',category_edit:'изменил категорию',category_delete:'удалил категорию',category_move:'переместил канал',pin_add:'закрепил сообщение',pin_remove:'открепил сообщение',text_create:'создал текстовый канал',text_delete:'удалил текстовый канал',text_edit:'изменил текстовый канал',voice_create:'создал голосовой канал',voice_delete:'удалил голосовой канал',voice_edit:'изменил голосовой канал',invite_create:'создал ссылку-приглашение',invite_revoke:'отозвал приглашения',settings_update:'изменил настройки сообщества'};
  const targetActions=new Set(['ban','unban','member_join','member_leave','admin_grant','admin_revoke','role_assign','role_unassign']);
  $('#community-moderation-log').innerHTML=(data.log||[]).map(l=>`<div class="moderation-entry"><strong>${escapeHTML(l.actor)}</strong> ${escapeHTML(actionLabels[l.action] || 'выполнил действие')}${targetActions.has(l.action)?` <strong>${escapeHTML(l.target)}</strong>`:''}<small>${escapeHTML(new Date(l.created_at).toLocaleString())}${l.reason ? ' · '+escapeHTML(l.reason):''}</small></div>`).join('') || '<p class="modal-hint">Пока нет действий.</p>';
 }
