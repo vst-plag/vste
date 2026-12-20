@@ -123,7 +123,7 @@ function resetSession() {
   if ($('#invite-dialog').open) $('#invite-dialog').close();
   if ($('#community-members-dialog').open) $('#community-members-dialog').close();
   mediaCacheEpoch++; avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
-  realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
+  realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
 function subscribe() {
@@ -194,6 +194,32 @@ function renderRailChannels() {
   const markup = communities.map(c => `<button type="button" class="rail-nav-button rail-channel ${selectedCommunityId === c.id ? 'active' : ''}" data-community-id="${escapeHTML(c.id)}" title="${escapeHTML(c.name)}" aria-label="Сообщество: ${escapeHTML(c.name)}">${c.avatar_url ? `<img class="community-icon" src="${escapeHTML(c.avatar_url)}" alt="">` : `<span>${escapeHTML(initial(c.name))}</span>`}</button>`).join('');
   if (servers.innerHTML !== markup) servers.innerHTML = markup;
 }
+// Список показывается только для выбранного сообщества; без вымышленных онлайн-статусов.
+let sideMembersCommunity=null,sideMembersLoadedAt=0,sideMembersVersion=0,sideMembersLoading=false;
+function syncCommunitySide(community){
+ const panel=$('#community-side-members'),toggle=$('#community-side-toggle'),conversation=$('#conversation');
+ const id=community?.id || null;
+ if(id!==sideMembersCommunity){sideMembersCommunity=id;sideMembersLoadedAt=0;sideMembersLoading=false;++sideMembersVersion;panel.classList.remove('mobile-open');toggle.setAttribute('aria-expanded','false');$('#community-side-list').textContent=id?'Загрузка участников...':'';}
+ panel.classList.toggle('hidden',!id);conversation.classList.toggle('has-community-members',!!id);toggle.classList.toggle('hidden',!id);
+ if(id && !sideMembersLoading && Date.now()-sideMembersLoadedAt>=15000)loadCommunitySide(id).catch(console.error);
+}
+async function loadCommunitySide(id){
+ const version=++sideMembersVersion, uid=user?.id;sideMembersLoading=true;
+ try{
+  const [membersResult,rolesResult]=await Promise.all([client.rpc('list_community_members',{p_community_id:id}),client.rpc('list_community_custom_roles',{p_community_id:id})]);
+  if(membersResult.error)throw membersResult.error;
+  const members=membersResult.data || []; await Promise.all(members.map(resolveAvatar));
+  if(version!==sideMembersVersion || selectedCommunityId!==id || user?.id!==uid)return;
+  const community=communities.find(c=>c.id===id);if(!community)return;
+  const roles=rolesResult.error?[]:(rolesResult.data?.roles || []), assignments=rolesResult.error?[]:(rolesResult.data?.assignments || []),byRole=new Map(roles.map(r=>[r.id,r]));
+  const groups=[['ВЛАДЕЛЕЦ',members.filter(m=>m.id===community.owner_id)],['АДМИНИСТРАТОРЫ',members.filter(m=>m.id!==community.owner_id && m.role==='admin')],['УЧАСТНИКИ',members.filter(m=>m.id!==community.owner_id && m.role!=='admin')]];
+  const markup=groups.filter(([,items])=>items.length).map(([name,items])=>`<div class="community-side-group">${name} — ${items.length}</div>`+items.map(m=>{const labels=assignments.filter(a=>a.user_id===m.id).map(a=>byRole.get(a.role_id)?.name).filter(Boolean).join(' · ');return `<button type="button" class="community-side-person" data-profile-id="${escapeHTML(m.id)}" aria-label="Профиль: ${escapeHTML(m.name || 'Участник')}"><span class="avatar" style="background:${avatarColor(m.avatar_color)}">${avatarContents(m,m.name)}</span><span class="community-side-copy"><strong>${escapeHTML(m.name || 'Участник')}</strong>${labels?`<small>${escapeHTML(labels)}</small>`:''}</span></button>`;}).join('')).join('') || '<div class="list-empty">Нет участников.</div>';
+  if($('#community-side-list').innerHTML!==markup)$('#community-side-list').innerHTML=markup;sideMembersLoadedAt=Date.now();
+ }catch(error){if(version===sideMembersVersion && user?.id===uid){$('#community-side-list').textContent='Не удалось загрузить участников.';sideMembersLoadedAt=Date.now();}console.error(error);}
+ finally{if(version===sideMembersVersion)sideMembersLoading=false;}
+}
+$('#community-side-toggle').addEventListener('click',()=>{const panel=$('#community-side-members'),open=panel.classList.toggle('mobile-open');$('#community-side-toggle').setAttribute('aria-expanded',String(open));});
+$('#community-side-close').addEventListener('click',()=>{$('#community-side-members').classList.remove('mobile-open');$('#community-side-toggle').setAttribute('aria-expanded','false');$('#community-side-toggle').focus();});
 let openCommunityMenuId=null;
 function closeCommunityMenu(){openCommunityMenuId=null;$('#community-menu').classList.add('hidden');$('#community-menu-toggle').setAttribute('aria-expanded','false');}
 function renderRooms() {
@@ -204,6 +230,7 @@ function renderRooms() {
   renderRailChannels();
   document.querySelectorAll('[data-rail-filter]').forEach(b => { const active = !selectedCommunityId && b.dataset.railFilter === filter; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
   const community = communities.find(c => c.id === selectedCommunityId);
+  syncCommunitySide(community);
   if (openCommunityMenuId && openCommunityMenuId !== community?.id) closeCommunityMenu();
   $('#friends-open').classList.toggle('active',friendsViewOpen && !community);
   $('#community-panel').classList.toggle('hidden', !community);

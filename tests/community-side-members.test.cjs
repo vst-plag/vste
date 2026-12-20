@@ -1,0 +1,7 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync('app.js','utf8'),start=src.indexOf('let sideMembersCommunity='),end=src.indexOf("\n$('#community-side-toggle').addEventListener",start);
+assert(start>=0&&end>start);const elements={};
+for(const id of ['#community-side-members','#community-side-toggle','#conversation','#community-side-list']) elements[id]={innerHTML:'',textContent:'',classList:{toggle(){},remove(){}},setAttribute(){}};
+const ctx={$:id=>elements[id],user:{id:'me'},selectedCommunityId:'c',communities:[{id:'c',owner_id:'me'}],Date,console,Map,resolveAvatar:async()=>{},avatarColor:()=> '#123456',avatarContents:()=>'',escapeHTML:s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'),client:{rpc:async n=>n==='list_community_members'?{data:[{id:'me',name:'Owner'},{id:'other',name:'<img>',role:'admin'}]}:{data:{roles:[{id:'r',name:'<script>'}],assignments:[{user_id:'other',role_id:'r'}]}}}};
+vm.createContext(ctx);vm.runInContext(src.slice(start,end),ctx);
+(async()=>{ctx.syncCommunitySide(ctx.communities[0]);await new Promise(r=>setTimeout(r,0));const html=elements['#community-side-list'].innerHTML;assert(html.includes('АДМИНИСТРАТОРЫ'));assert(html.includes('&lt;script&gt;'));assert(!html.includes('<img>'));assert(!html.includes('<script>'));assert(html.includes('data-profile-id="other"'));console.log('Community side members grouped and escaped: OK')})().catch(e=>{console.error(e);process.exitCode=1});
