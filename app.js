@@ -117,7 +117,7 @@ async function init() {
 }
 async function startSession(currentUser) {
   if (user && user.id !== currentUser.id) { composerDrafts.clear(); $('#message-input').value=''; resizeComposer(); resetUnreadState(); }
-  user = currentUser;loadCollapsedCommunityCategories(currentUser.id);
+  user = currentUser;loadCollapsedCommunityCategories(currentUser.id);syncDraftSetting();
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
   if (user?.id !== currentUser.id) return;
@@ -458,7 +458,7 @@ function updateChatHeader() {
 }
 async function openRoom(id) {
   if (!rooms.some(r=>r.id===id)) return;
-  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; $('#message-input').value=composerDrafts.get(id)?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; const restored=composerDrafts.get(id) || readSavedDraft(user?.id,id);if(restored)composerDrafts.set(id,restored);$('#message-input').value=restored?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -877,19 +877,38 @@ $('#history-search-results').addEventListener('click',async e=>{const context=hi
 
 
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
-// Черновики живут только в памяти текущей вкладки и не передаются на сервер до отправки.
-const composerDrafts = new Map();
+// По умолчанию черновики находятся только в памяти. Локальное хранение включается отдельно для аккаунта.
+const composerDrafts = new Map();let draftSequence=0,draftStorageWarningShown=false;
+function draftSettingsKey(uid){return 'vste-drafts-enabled:'+encodeURIComponent(uid);}
+function draftStoragePrefix(uid){return 'vste-draft-v1:'+encodeURIComponent(uid)+':';}
+function draftStorageKey(uid,roomId){return draftStoragePrefix(uid)+encodeURIComponent(roomId);}
+function draftsPersisted(uid){try{return !!uid && localStorage.getItem(draftSettingsKey(uid))==='1';}catch(_){return false;}}
+function newComposerDraft(text){return {text,revision:Date.now().toString(36)+'-'+(++draftSequence).toString(36)+'-'+Math.random().toString(36).slice(2)};}
+function readSavedDraft(uid,roomId){if(!uid || !roomId || !draftsPersisted(uid))return null;try{const value=JSON.parse(localStorage.getItem(draftStorageKey(uid,roomId)) || 'null');return value && typeof value.text==='string' && value.text.length>0 && value.text.length<=4000 && typeof value.revision==='string' && value.revision.length>0 && value.revision.length<=128 ? {text:value.text,revision:value.revision}:null;}catch(_){return null;}}
+function draftStorageWarning(){if(!draftStorageWarningShown){draftStorageWarningShown=true;notify('Не удалось сохранить черновик в браузере. Он доступен только в этой вкладке.');}}
+function saveDraftLocally(uid,roomId,draft){if(!draftsPersisted(uid))return true;try{localStorage.setItem(draftStorageKey(uid,roomId),JSON.stringify(draft));if(!draftsPersisted(uid))deleteSavedDraft(uid,roomId,draft);return true;}catch(_){draftStorageWarning();return false;}}
+function deleteSavedDraft(uid,roomId,draft){if(!uid || !roomId || !draft?.revision)return;try{const key=draftStorageKey(uid,roomId),value=JSON.parse(localStorage.getItem(key) || 'null');if(value?.revision===draft.revision)localStorage.removeItem(key);}catch(_){draftStorageWarning();}}
+function clearSavedDrafts(uid){const prefix=draftStoragePrefix(uid),keys=[];for(let i=0;i<localStorage.length;i++){const key=localStorage.key(i);if(key?.startsWith(prefix))keys.push(key);}for(const key of keys)localStorage.removeItem(key);}
+function syncDraftSetting(){$('#persistent-drafts').checked=draftsPersisted(user?.id);}
 function resizeComposer(){const input=$('#message-input');input.style.height='auto';input.style.height=Math.min(input.scrollHeight,160)+'px';}
-$('#message-input').addEventListener('input',()=>{if(!user || !activeRoom)return;const text=$('#message-input').value;if(text)composerDrafts.set(activeRoom.id,{text});else composerDrafts.delete(activeRoom.id);resizeComposer();});
+$('#persistent-drafts').addEventListener('change',()=>{
+ const uid=user?.id,control=$('#persistent-drafts');if(!uid){control.checked=false;return;}draftStorageWarningShown=false;
+ try{if(control.checked){localStorage.setItem(draftSettingsKey(uid),'1');let ok=true;for(const [roomId,draft] of composerDrafts)if(!saveDraftLocally(uid,roomId,draft))ok=false;if(ok)notify('Черновики сохраняются в этом браузере.');}
+ else{localStorage.removeItem(draftSettingsKey(uid));clearSavedDrafts(uid);notify('Сохранённые черновики удалены с этого устройства.');}}
+ catch(_){syncDraftSetting();notify('Не удалось изменить хранение черновиков: проверьте доступ браузера к хранилищу.');}
+});
+$('#clear-persistent-drafts').addEventListener('click',()=>{const uid=user?.id;if(!uid || !window.confirm('Удалить сохранённые черновики этого аккаунта с устройства? Черновики, открытые в памяти вкладок, останутся.'))return;try{clearSavedDrafts(uid);notify('Сохранённые черновики удалены.');}catch(_){notify('Не удалось удалить сохранённые черновики из браузера.');}});
+window.addEventListener('storage',event=>{if(user?.id && (event.key===null || event.key===draftSettingsKey(user.id)))syncDraftSetting();});
+$('#message-input').addEventListener('input',()=>{if(!user || !activeRoom)return;const text=$('#message-input').value,roomId=activeRoom.id,previous=composerDrafts.get(roomId);if(text){const draft=newComposerDraft(text);composerDrafts.set(roomId,draft);saveDraftLocally(user.id,roomId,draft);}else{composerDrafts.delete(roomId);deleteSavedDraft(user.id,roomId,previous);}resizeComposer();});
 $('#message-input').addEventListener('keydown',e=>{if(e.key!=='Enter' || e.shiftKey || e.isComposing || e.keyCode===229)return;e.preventDefault();const form=$('#message-form'),button=form.querySelector('button[type="submit"]');if(!button.disabled && !form.classList.contains('hidden'))form.requestSubmit(button);});
 $('#message-form').addEventListener('submit', async e => {
   e.preventDefault();const input=$('#message-input'),raw=input.value,content=raw.trim(),roomId=activeRoom?.id,uid=user?.id,epoch=mediaCacheEpoch,button=e.submitter || $('#message-form').querySelector('button[type="submit"]');if(!content || !roomId || !uid || !button || button.disabled || $('#message-form').classList.contains('hidden'))return;
-  let draft=composerDrafts.get(roomId);if(!draft || draft.text!==raw){draft={text:raw};composerDrafts.set(roomId,draft);}const reply=replyMessage?.roomId===roomId ? replyMessage : null;setBusy(button,true);
+  let draft=composerDrafts.get(roomId);if(!draft || draft.text!==raw){draft=newComposerDraft(raw);composerDrafts.set(roomId,draft);saveDraftLocally(uid,roomId,draft);}const reply=replyMessage?.roomId===roomId ? replyMessage : null;setBusy(button,true);
   try {
     const payload={room_id:roomId,sender_id:uid,content};if(reply)payload.reply_to=reply.id;
     const {error}=await client.from('messages').insert(payload);if(error)throw error;
     if(user?.id!==uid || mediaCacheEpoch!==epoch)return;
-    if(composerDrafts.get(roomId)===draft){composerDrafts.delete(roomId);if(activeRoom?.id===roomId && input.value===raw){input.value='';resizeComposer();}}
+    if(composerDrafts.get(roomId)===draft){composerDrafts.delete(roomId);deleteSavedDraft(uid,roomId,draft);if(activeRoom?.id===roomId && input.value===raw){input.value='';resizeComposer();}}
     if(reply && replyMessage===reply && activeRoom?.id===roomId)clearReply();
     await Promise.all([activeRoom?.id===roomId ? loadMessages(roomId) : Promise.resolve(),loadRooms()]).catch(console.error);
     if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)$('#messages').scrollTop=$('#messages').scrollHeight;
