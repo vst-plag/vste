@@ -116,7 +116,7 @@ async function init() {
   } catch (error) { showAuth(); fail(error); }
 }
 async function startSession(currentUser) {
-  user = currentUser;
+  user = currentUser;loadCollapsedCommunityCategories(currentUser.id);
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
   if (user?.id !== currentUser.id) return;
@@ -282,6 +282,16 @@ async function loadCommunitySide(id){
 $('#community-side-toggle').addEventListener('click',()=>{const panel=$('#community-side-members'),open=panel.classList.toggle('mobile-open');$('#community-side-toggle').setAttribute('aria-expanded',String(open));});
 $('#community-side-close').addEventListener('click',()=>{$('#community-side-members').classList.remove('mobile-open');$('#community-side-toggle').setAttribute('aria-expanded','false');$('#community-side-toggle').focus();});
 const collapsedCommunityCategories=new Set();
+function collapsedCategoryStorageKey(uid){return uid ? `vste-collapsed-categories:${uid}` : null;}
+function loadCollapsedCommunityCategories(uid){
+ collapsedCommunityCategories.clear();if(!uid)return;
+ try{const items=JSON.parse(localStorage.getItem(collapsedCategoryStorageKey(uid)) || '[]');if(!Array.isArray(items))return;for(const key of items.slice(0,500)){if(typeof key!=='string' || key.length>200 || !key.startsWith(`${uid}:`))continue;const parts=key.split(':');if(parts.length===3 && parts[1] && parts[2])collapsedCommunityCategories.add(key);}}catch(_){}
+}
+function saveCollapsedCommunityCategories(uid){
+ if(!uid)return;while(collapsedCommunityCategories.size>500)collapsedCommunityCategories.delete(collapsedCommunityCategories.values().next().value);
+ try{localStorage.setItem(collapsedCategoryStorageKey(uid),JSON.stringify([...collapsedCommunityCategories].filter(key=>key.startsWith(`${uid}:`))));}catch(_){}
+}
+window.addEventListener('storage',event=>{const uid=user?.id;if(!uid || (event.key!==null && event.key!==collapsedCategoryStorageKey(uid)))return;loadCollapsedCommunityCategories(uid);if(selectedCommunityId)renderRooms();});
 let openCommunityMenuId=null;
 function closeCommunityMenu(){openCommunityMenuId=null;$('#community-menu').classList.add('hidden');$('#community-menu-toggle').setAttribute('aria-expanded','false');}
 function canManageCommunityChannels(community,uid=user?.id){return !!community && !!uid && user?.id===uid && (community.owner_id===uid || community.can_manage_channels===true);}
@@ -1288,7 +1298,7 @@ async function reorderCommunityChannel(context,direction,button){
 for(const [selector,direction,context] of [['#community-text-order-up',-1,()=>channelSettingsContext],['#community-text-order-down',1,()=>channelSettingsContext],['#community-voice-order-up',-1,()=>voiceSettingsContext],['#community-voice-order-down',1,()=>voiceSettingsContext]])$(selector).addEventListener('click',e=>reorderCommunityChannel(context(),direction,e.currentTarget));
 $('#community-category-list').addEventListener('click',async e=>{
  const c=communities.find(c=>c.id===selectedCommunityId),uid=user?.id,epoch=mediaCacheEpoch;if(!c || !uid)return;
- const toggle=e.target.closest('[data-category-toggle]');if(toggle){const category=(c.categories||[]).find(x=>x.id===toggle.dataset.categoryToggle);if(!category)return;const key=`${uid}:${c.id}:${category.id}`;if(collapsedCommunityCategories.has(key))collapsedCommunityCategories.delete(key);else collapsedCommunityCategories.add(key);renderRooms();return;}
+ const toggle=e.target.closest('[data-category-toggle]');if(toggle){const category=(c.categories||[]).find(x=>x.id===toggle.dataset.categoryToggle);if(!category)return;const key=`${uid}:${c.id}:${category.id}`;if(collapsedCommunityCategories.has(key))collapsedCommunityCategories.delete(key);else collapsedCommunityCategories.add(key);saveCollapsedCommunityCategories(uid);renderRooms();return;}
  const button=e.target.closest('[data-category-edit],[data-category-delete],[data-category-up],[data-category-down]');if(button){const id=button.dataset.categoryEdit || button.dataset.categoryDelete || button.dataset.categoryUp || button.dataset.categoryDown,category=(c.categories||[]).find(x=>x.id===id);if(!category || !canManageCommunityChannels(c,uid) || button.disabled)return;
   let action,args;if(button.dataset.categoryUp || button.dataset.categoryDown){action='reorder_community_category';args={p_community_id:c.id,p_category_id:id,p_direction:button.dataset.categoryUp?-1:1};}else if(button.dataset.categoryEdit){const name=window.prompt('Название категории (до 80 символов):',category.name);if(name===null)return;const trimmed=name.trim();if(!trimmed || trimmed.length>80)return notify('Название категории — от 1 до 80 символов.');action='rename_community_category';args={p_community_id:c.id,p_category_id:id,p_name:trimmed};}
   else{if(!window.confirm(`Удалить категорию «${category.name}»? Каналы и сообщения сохранятся и останутся без категории.`))return;action='delete_community_category';args={p_community_id:c.id,p_category_id:id};}
