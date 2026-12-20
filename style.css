@@ -253,3 +253,5 @@ body.member-panel-narrow .community-side-members{width:195px}body.member-panel-n
 /* Выбор сообщества не использует зелёную подсветку браузера или цвет кнопки создания. */
 .rail-channel,.rail-channel:hover,.rail-channel:active,.rail-channel.active{background-color:#59233c;-webkit-tap-highlight-color:transparent}
 .rail-channel:hover,.rail-channel.active{background-color:#7d234b;color:#fff}
+#notification-scope-dialog{width:min(470px,calc(100vw - 32px))}#notification-scope-duration{display:block;width:100%;margin:8px 0 14px;padding:10px;border:1px solid #5c3b4d;border-radius:7px;background:#21171d;color:var(--text)}
+@media(max-width:700px){.chat-header{gap:5px}.chat-header .chat-heading{min-width:0}.chat-header .chat-heading strong,.chat-header .chat-heading small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chat-header #room-notification-open{width:32px;min-width:32px;height:32px}}
