@@ -43,6 +43,7 @@ declare v_added boolean;
 begin
   if auth.uid() is null or p_emoji not in ('👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎') or p_emoji is null then raise exception 'Недопустимая реакция'; end if;
   if not exists(select 1 from public.messages where id=p_message_id and public.is_room_member(room_id)) then raise exception 'Сообщение недоступно'; end if;
+  if exists(select 1 from public.messages m join public.rooms r on r.id=m.room_id where m.id=p_message_id and r.type='direct' and not public.direct_contact_allowed(r.id)) then raise exception 'Действие недоступно'; end if;
   -- Блокировка исключает гонку двух переключений одного пользователя.
   perform 1 from public.messages where id=p_message_id for update;
   delete from public.message_reactions where message_id=p_message_id and user_id=auth.uid() and emoji=p_emoji;

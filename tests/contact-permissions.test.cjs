@@ -1,0 +1,5 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const src=fs.readFileSync('app.js','utf8'),begin=src.indexOf('const contactPermissionVersions = new Map();'),end=src.indexOf('\nfunction updateCardBlockButton()',begin);
+let result=false,ended=0,header=0;const ctx={user:{id:'me'},rooms:[{id:'room',type:'direct'}],activeRoom:{id:'room'},call:{roomId:'room'},client:{rpc:async()=>({data:result,error:null})},updateChatHeader(){header++},finishCall(){ended++;ctx.call=null},notify(){},console,Map,Set,Promise,directPermission:{roomId:null,allowed:true}};
+vm.createContext(ctx);vm.runInContext(src.slice(begin,end),ctx);
+(async()=>{await ctx.refreshDirectPermission('room');assert.equal(ctx.directPermission.allowed,false);assert.equal(ended,1);assert.equal(header,1);result=true;await ctx.refreshDirectPermission('room');assert.equal(ctx.directPermission.allowed,true);await ctx.refreshDirectPermission('not-member');assert.equal(header,2);console.log('Direct contact permissions update UI and terminate active direct call: OK')})().catch(e=>{console.error(e);process.exitCode=1});

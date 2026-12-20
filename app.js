@@ -51,6 +51,7 @@ const formatTime = (date) => {
   const d = new Date(date), now = new Date();
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit', hour12: typeof appPreferences !== 'undefined' && appPreferences.timeFormat === '12'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
+let blockedUsers = [], blocksAvailable = false, blocksVersion = 0, selectedCardId = null, directPermission = {roomId:null,allowed:true};
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
 let friends = [], friendsAvailable = false, friendsViewOpen = false, friendsTab = 'friends', friendsVersion = 0, friendsChannel = null, friendsRefreshTimer = null;
 const pendingReactions = new Map();
@@ -86,16 +87,17 @@ async function startSession(currentUser) {
   profile = data; applyProfile();
   const sessionProfile = profile;
   resolveAvatar(sessionProfile).then(() => { if (profile === sessionProfile && user?.id === currentUser.id) applyProfile(); }).catch(console.error);
-  showApp(); updatePresence(); await Promise.all([loadRooms(),loadFriends().catch(console.error)]); subscribe(); subscribeCalls();
+  showApp(); updatePresence(); await Promise.all([loadRooms(),loadFriends().catch(console.error),loadBlocks().catch(console.error)]); subscribe(); subscribeCalls();
   if (pendingCommunityInvite) await acceptCommunityInvite();
   else if (user && !activeRoom) openFriendsView('friends');
-  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) { loadRooms().catch(console.error); loadFriends().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
+  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && (!document.hidden || call)) { loadRooms().catch(console.error); loadFriends().catch(console.error); loadBlocks().catch(console.error); refreshContactPermissions().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
 }
 function resetSession() {
   finishCall(false); finishGroupCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
   if (reactionChannel && client) client.removeChannel(reactionChannel); reactionChannel = null;
   if (friendsChannel && client) client.removeChannel(friendsChannel); friendsChannel = null; clearTimeout(friendsRefreshTimer);
+  blockedUsers = []; blocksAvailable = false; selectedCardId = null; ++blocksVersion; contactPermissionVersions.clear(); directPermission = {roomId:null,allowed:true};
   friends = []; friendsAvailable = false; friendsViewOpen = false; friendsTab = 'friends'; ++friendsVersion; $('#friends-view').classList.add('hidden');
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
@@ -242,14 +244,16 @@ function updateChatHeader() {
   $('#chat-avatar').style.background = other ? avatarColor(other.avatar_color) : '';
   const myRole = activeRoom.room_members.find(m => m.user_id === user.id)?.role;
   const community = communities.find(c => c.channels.includes(activeRoom.id));
-  const canWrite = !!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin';
+  const blockedDirect = activeRoom.type === 'direct' && directPermission.roomId === activeRoom.id && !directPermission.allowed;
+  const canWrite = !blockedDirect && (!!community || activeRoom.type !== 'channel' || activeRoom.created_by === user.id || myRole === 'admin');
   $('#view-members').classList.toggle('hidden', activeRoom.type !== 'channel' || !!community);
   $('#invite-members').classList.toggle('hidden', activeRoom.type !== 'channel' || activeRoom.created_by !== user.id);
   const canDelete = activeRoom.type === 'direct' || (activeRoom.type === 'group' && activeRoom.created_by === user.id) || (!!community && community.owner_id === user.id);
   $('#delete-room').classList.toggle('hidden', !canDelete);
   $('#delete-room').title = community ? 'Удалить канал для всех' : 'Удалить переписку для всех';
   $('#delete-room').setAttribute('aria-label', $('#delete-room').title);
-  $('#audio-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', !['direct','group'].includes(activeRoom.type));
+  $('#audio-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type));
+  $('#channel-notice').textContent = blockedDirect ? 'Личное общение недоступно. История переписки сохранена.' : 'В этом канале публиковать сообщения могут создатель и администраторы.';
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
@@ -260,7 +264,7 @@ async function openRoom(id) {
   lastMessageRender = null; lastMessageContentKey = null; updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
   syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
-  await loadMessages(id);
+  await Promise.all([loadMessages(id),refreshDirectPermission(id).catch(console.error)]);
 }
 function subscribeReactions() {
   if (reactionChannel || !client || !user) return;
@@ -469,7 +473,7 @@ function subscribeFriends() {
   if (friendsChannel || !client || !user) return;
   friendsChannel = client.channel('friendships-' + user.id)
     .on('postgres_changes',{event:'INSERT',schema:'public',table:'friendship_events',filter:`recipient_id=eq.${user.id}`},() => {
-      clearTimeout(friendsRefreshTimer); friendsRefreshTimer = setTimeout(() => loadFriends().catch(console.error),200);
+      clearTimeout(friendsRefreshTimer); friendsRefreshTimer = setTimeout(() => { loadFriends().catch(console.error); loadBlocks().catch(console.error); refreshContactPermissions().catch(console.error); },200);
     }).subscribe();
 }
 async function loadFriends() {
@@ -1394,6 +1398,25 @@ let cameraTestStream=null,cameraTestVersion=0;
 function stopCameraTest(){++cameraTestVersion;cameraTestStream?.getTracks().forEach(t=>t.stop());cameraTestStream=null;$('#camera-preview').srcObject=null;$('#camera-preview').classList.add('hidden');$('#camera-test').textContent='Проверить камеру';}
 $('#camera-test').addEventListener('click',async()=>{if(cameraTestStream){stopCameraTest();return;}if(!navigator.mediaDevices?.getUserMedia)return notify('Для проверки камеры откройте сайт по HTTPS.');const version=++cameraTestVersion;$('#camera-test').disabled=true;try{const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:callMediaConstraints(true).video});if(version!==cameraTestVersion || !$('#profile-dialog').open || $('#voice-settings').classList.contains('hidden')){stream.getTracks().forEach(t=>t.stop());return;}cameraTestStream=stream;$('#camera-preview').srcObject=stream;$('#camera-preview').classList.remove('hidden');$('#camera-test').textContent='Остановить камеру';$('#camera-status').textContent='Изображение видно только вам и не записывается.';await listVoiceDevices();}catch(error){if(version===cameraTestVersion){stopCameraTest();fail(error);}}finally{$('#camera-test').disabled=false;}});
 
+// Блокировки и проверка возможности личного общения на сервере.
+const contactPermissionVersions = new Map();
+async function refreshDirectPermission(roomId) {
+  if (!roomId || !user || !rooms.some(r=>r.id===roomId && r.type==='direct')) return;
+  const uid=user.id, version=(contactPermissionVersions.get(roomId)||0)+1;contactPermissionVersions.set(roomId,version);
+  const {data,error}=await client.rpc('direct_contact_allowed',{p_room_id:roomId});
+  if (!user || user.id!==uid || contactPermissionVersions.get(roomId)!==version) return;
+  if (error) { if (!['PGRST202','42883'].includes(error.code)) console.warn(error); return; }
+  if (activeRoom?.id===roomId) {directPermission={roomId,allowed:data===true};updateChatHeader();}
+  if (data!==true && call?.roomId===roomId) {finishCall(false);notify('Личное общение недоступно.');}
+}
+async function refreshContactPermissions(){const ids=new Set([activeRoom?.id,call?.roomId].filter(Boolean));await Promise.all([...ids].map(refreshDirectPermission));}
+function updateCardBlockButton(){const button=$('#user-card-block');const available=blocksAvailable && selectedCardId && selectedCardId!==user?.id;button.classList.toggle('hidden',!available);if(available){const blocked=blockedUsers.some(p=>p.id===selectedCardId);button.textContent=blocked?'Разблокировать':'Заблокировать';}}
+function renderBlocks(){const container=$('#blocked-list'),notice=$('#blocked-notice');if(!blocksAvailable){container.replaceChildren();notice.textContent='Для блокировок выполните обновлённый setup_all.sql в Supabase.';return;}notice.textContent=blockedUsers.length?'':'Заблокированных пользователей нет.';container.innerHTML=blockedUsers.map(p=>`<div class="blocked-row"><span class="avatar blocked-avatar" style="background:${avatarColor(p.avatar_color)}">${avatarContents(p,p.nickname)}</span><span class="blocked-name"><strong>${escapeHTML(p.nickname)}</strong><small>${escapeHTML(usernameLabel(p.username))}</small></span><button type="button" class="member-action" data-unblock-id="${escapeHTML(p.id)}">Разблокировать</button></div>`).join('');}
+async function loadBlocks(){if(!user)return;const uid=user.id,version=++blocksVersion;const {data,error}=await client.rpc('list_my_blocks');if(error && !['PGRST202','42883'].includes(error.code))throw error;const list=error?[]:(data||[]);await Promise.all(list.map(resolveAvatar));if(!user||user.id!==uid||version!==blocksVersion)return;blockedUsers=list;blocksAvailable=!error;renderBlocks();updateCardBlockButton();}
+async function changeBlock(id,unblock,button){if(!user||!id||!blocksAvailable)return;if(!window.confirm(unblock?'Разблокировать пользователя? Дружба автоматически не восстановится.':'Заблокировать пользователя? Дружба и заявки будут удалены. История личной переписки сохранится. В общих группах и сообществах вы по-прежнему сможете общаться.'))return;setBusy(button,true);try{const {error}=await client.rpc(unblock?'unblock_user':'block_user',{p_target:id});if(error)throw error;await Promise.all([loadBlocks(),loadFriends(),refreshContactPermissions()]);notify(unblock?'Пользователь разблокирован.':'Пользователь заблокирован.');}catch(error){fail(error);}finally{setBusy(button,false);}}
+$('#user-card-block').addEventListener('click',()=>{if(selectedCardId)changeBlock(selectedCardId,blockedUsers.some(p=>p.id===selectedCardId),$('#user-card-block'));});
+$('#blocked-list').addEventListener('click',e=>{const button=e.target.closest('[data-unblock-id]');if(button)changeBlock(button.dataset.unblockId,true,button);});
+
 // Профили и локальные настройки устройств (без передачи deviceId на сервер).
 let voiceSettings = {input:'',output:'',camera:'',volume:100,noise:true,echo:true,gain:true};
 try { const saved=JSON.parse(localStorage.getItem('vste-voice-settings') || '{}'); for (const key of ['input','output','camera']) if (typeof saved[key]==='string' && saved[key].length<512) voiceSettings[key]=saved[key]; for (const key of ['noise','echo','gain']) if (typeof saved[key]==='boolean') voiceSettings[key]=saved[key]; if (Number.isFinite(saved.volume)) voiceSettings.volume=Math.max(0,Math.min(100,saved.volume)); } catch (_) {}
@@ -1415,7 +1438,7 @@ async function listVoiceDevices() {
   const output=$('#voice-output'); output.disabled=typeof HTMLMediaElement.prototype.setSinkId!=='function';
   $('#voice-output-hint').textContent=output.disabled?'Выбор динамика не поддерживается этим браузером; используется системное устройство.':'Для выбора динамика браузер может запросить разрешение.';
 }
-function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings'],['account','#account-settings'],['security','#security-settings'],['privacy','#privacy-settings'],['accessibility','#accessibility-settings'],['time','#time-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); if(tab==='account') updateAccountInfo(); if(tab!=='security') $('#password-change-form').reset(); }
+function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings'],['account','#account-settings'],['security','#security-settings'],['privacy','#privacy-settings'],['accessibility','#accessibility-settings'],['time','#time-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); if(tab==='account') updateAccountInfo(); if(tab==='privacy') loadBlocks().catch(console.error); if(tab!=='security') $('#password-change-form').reset(); }
 function updateAccountInfo() { if (!user || !profile) return; $('#account-name').textContent=profile.nickname; $('#account-handle').textContent=usernameLabel(profile.username); $('#account-email').value=user.email || 'Не указан'; $('#account-id').value=user.id; }
 $('#account-edit').addEventListener('click',()=>openSettings('profile').catch(fail));
 $('#settings-logout').addEventListener('click',()=>{if(window.confirm('Выйти из аккаунта на этом устройстве?')) $('#logout').click();});
@@ -1452,11 +1475,11 @@ async function showUserCard(id) {
   $('#user-card-banner').style.background=validColor(data.banner_color || '#59233c');$('#user-card-avatar').style.background=avatarColor(data.avatar_color);$('#user-card-avatar').innerHTML=avatarContents(data,data.nickname);
   $('#user-card-name').textContent=data.nickname;$('#user-card-username').textContent=usernameLabel(data.username);$('#user-card-bio').textContent=data.bio || 'Пока ничего не написано.';
   $('#user-card-created').textContent=data.created_at ? new Date(data.created_at).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}) : 'Неизвестно';
-  $('#user-card-edit').classList.toggle('hidden',id!==user.id); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
+  selectedCardId=id; $('#user-card-edit').classList.toggle('hidden',id!==user.id); updateCardBlockButton(); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
 }
 $('#profile-button').addEventListener('click',()=>showUserCard(user?.id).catch(fail));
 $('#user-card-close').addEventListener('click',()=>$('#user-card-dialog').close());
-$('#user-card-dialog').addEventListener('close',()=>{profileCardVersion++;});
+$('#user-card-dialog').addEventListener('close',()=>{profileCardVersion++;selectedCardId=null;});
 $('#user-card-edit').addEventListener('click',()=>{$('#user-card-dialog').close();openSettings('profile').catch(fail);});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-profile-id]');if(b)showUserCard(b.dataset.profileId).catch(fail);});
 $('#chat-avatar').addEventListener('click',()=>{if(activeRoom?.type==='direct'){const other=activeRoom.room_members.find(m=>m.user_id!==user.id);if(other)showUserCard(other.user_id).catch(fail);}});

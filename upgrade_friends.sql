@@ -15,6 +15,21 @@ alter table public.friendships enable row level security;
 drop policy if exists friendships_read_participant on public.friendships;
 create policy friendships_read_participant on public.friendships for select to authenticated using (auth.uid() in (user_low,user_high));
 grant select on public.friendships to authenticated;
+-- Закрытый список блокировок: запись только через функции ниже.
+create table if not exists public.user_blocks (
+  blocker_id uuid not null references public.profiles(id) on delete cascade,
+  blocked_id uuid not null references public.profiles(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key(blocker_id,blocked_id), check(blocker_id<>blocked_id)
+);
+alter table public.user_blocks enable row level security;
+drop policy if exists user_blocks_read_own on public.user_blocks;
+create policy user_blocks_read_own on public.user_blocks for select to authenticated using(blocker_id=auth.uid());
+grant select on public.user_blocks to authenticated;
+create or replace function public.has_block(p_one uuid,p_two uuid) returns boolean language sql stable security definer set search_path=public as $$
+  select exists(select 1 from public.user_blocks where (blocker_id=p_one and blocked_id=p_two) or (blocker_id=p_two and blocked_id=p_one));
+$$;
+revoke all on function public.has_block(uuid,uuid) from public,anon,authenticated;
 -- Запись только через проверяющие стороны функции.
 create or replace function public.are_friends(p_one uuid,p_two uuid) returns boolean language sql stable security definer set search_path=public as $$
   select exists(select 1 from public.friendships where user_low=least(p_one,p_two) and user_high=greatest(p_one,p_two) and status='accepted');
@@ -34,6 +49,7 @@ begin
   if not exists(select 1 from public.profiles where id=p_target) then raise exception 'Пользователь не найден'; end if;
   v_low:=least(v_uid,p_target); v_high:=greatest(v_uid,p_target);
   perform pg_advisory_xact_lock(hashtextextended(v_low::text || v_high::text,0));
+  if public.has_block(v_uid,p_target) then raise exception 'Действие недоступно'; end if;
   select * into v_existing from public.friendships where user_low=v_low and user_high=v_high for update;
   if found then
     if v_existing.status='accepted' then raise exception 'Вы уже друзья'; end if;
@@ -59,6 +75,7 @@ begin
   if v_uid is null or p_target is null or p_target=v_uid or p_accept is null then raise exception 'Неверная заявка'; end if;
   v_low:=least(v_uid,p_target); v_high:=greatest(v_uid,p_target);
   perform pg_advisory_xact_lock(hashtextextended(v_low::text || v_high::text,0));
+  if public.has_block(v_uid,p_target) then raise exception 'Действие недоступно'; end if;
   select * into v_existing from public.friendships where user_low=v_low and user_high=v_high for update;
   if not found or v_existing.status<>'pending' or v_existing.requested_by<>p_target then raise exception 'Входящая заявка не найдена'; end if;
   if p_accept then update public.friendships set status='accepted',updated_at=now() where user_low=v_low and user_high=v_high;
@@ -89,6 +106,7 @@ begin
     perform pg_advisory_xact_lock(hashtextextended(least(v_uid::text,v_other::text) || greatest(v_uid::text,v_other::text),0));
     select r.id into v_id from public.rooms r where r.type='direct' and exists(select 1 from public.room_members where room_id=r.id and user_id=v_uid) and exists(select 1 from public.room_members where room_id=r.id and user_id=v_other) limit 1;
     if v_id is not null then return v_id; end if;
+    if public.has_block(v_uid,v_other) then raise exception 'Действие недоступно'; end if;
     if not public.are_friends(v_uid,v_other) then raise exception 'Новый личный чат можно создать только с другом'; end if;
     p_name:='Личный чат';
   elsif char_length(trim(coalesce(p_name,''))) not between 1 and 80 then raise exception 'Название должно содержать от 1 до 80 символов'; end if;
