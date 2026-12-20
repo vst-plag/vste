@@ -153,6 +153,8 @@ function resetSession() {
   if ($('#community-invite-link-dialog').open) $('#community-invite-link-dialog').close();
   if ($('#community-invite-options-dialog').open) $('#community-invite-options-dialog').close();
   if ($('#community-pins-dialog').open) $('#community-pins-dialog').close();
+  if ($('#history-search-dialog').open) $('#history-search-dialog').close();
+  $('#history-search-query').value='';$('#history-search-results').replaceChildren();
   $('#community-pins-list').replaceChildren();
   $('#community-invite-link').value='';
   mediaCacheEpoch++; collapsedCommunityCategories.clear(); channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
@@ -410,7 +412,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -702,6 +704,7 @@ function renderFriends() {
   for (const row of [...container.children]) if (row.classList.contains('friend-row') ? !wanted.has(row.dataset.friendId) : row !== container.firstElementChild || wanted.size > 0) row.remove();
 }
 function openFriendsView(tab = friendsTab) {
+  if($('#history-search-dialog').open)$('#history-search-dialog').close();
   friendsTab = tab; friendsViewOpen = true; selectedCommunityId = null; activeRoom = null; ++messageLoadVersion; clearReply();
   $('#chat').classList.add('hidden'); $('#empty-state').classList.add('hidden'); $('#friends-view').classList.remove('hidden'); $('#app').classList.add('chat-open');
   renderRooms(); renderFriends(); syncCallDock(); if (user) loadFriends().catch(console.error);
@@ -771,6 +774,39 @@ $('#search-messages-open').addEventListener('click',()=>{$('#message-search-bar'
 $('#message-search-close').addEventListener('click',closeMessageSearch);
 $('#message-search-input').addEventListener('input',applyMessageSearch);
 $('#message-search-input').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closeMessageSearch();$('#search-messages-open').focus();}});
+// Серверный поиск запускается отдельно от локального фильтра и не скачивает всю историю.
+let historySearchContext=null,historySearchVersion=0;
+function currentHistorySearch(context){return !!context && historySearchContext===context && $('#history-search-dialog').open && user?.id===context.userId && mediaCacheEpoch===context.epoch && activeRoom?.id===context.roomId;}
+function renderHistorySearch(context){
+ $('#history-search-results').innerHTML=context.items.map(m=>`<article class="history-search-result"><strong>${escapeHTML(m.author || 'Участник')}</strong><time>${escapeHTML(formatTime(m.created_at))}</time><p>${escapeHTML(m.content || m.file_name || 'Вложение')}</p>${m.file_name && m.content==='📎 Файл'?`<small>${escapeHTML(m.file_name)}</small>`:''}<button type="button" class="member-action" data-history-jump="${escapeHTML(m.id)}">Показать в чате</button></article>`).join('');
+ $('#history-search-status').textContent=context.items.length?`Найдено: ${context.items.length}${context.hasMore?' · есть ещё результаты':''}`:'Ничего не найдено.';
+ $('#history-search-more').classList.toggle('hidden',!context.hasMore);
+}
+async function runHistorySearch(context,reset){
+ if(!currentHistorySearch(context) || context.busy)return;
+ const query=$('#history-search-query').value.trim();if(query.length<2 || query.length>100)return notify('Введите от 2 до 100 символов для поиска.');
+ if(!reset && (query!==context.query || !context.hasMore || !context.cursor))return;
+ if(reset){context.query=query;context.items=[];context.cursor=null;context.hasMore=false;$('#history-search-results').replaceChildren();$('#history-search-more').classList.add('hidden');}
+ const version=++historySearchVersion,cursor=reset?null:context.cursor;context.busy=true;setBusy($('#history-search-submit'),true);setBusy($('#history-search-more'),true);$('#history-search-status').textContent='Поиск…';
+ try{
+  const {data,error}=await client.rpc('search_room_messages',{p_room_id:context.roomId,p_query:query,p_before_created_at:cursor?.created_at || null,p_before_id:cursor?.id || null});
+  if(!currentHistorySearch(context) || version!==historySearchVersion || $('#history-search-query').value.trim()!==query)return;
+  if(error)throw error;const rows=Array.isArray(data?.items)?data.items:[],seen=new Set(context.items.map(m=>m.id));for(const row of rows)if(row?.id && !seen.has(row.id)){seen.add(row.id);context.items.push(row);}
+  context.cursor=rows.length?rows[rows.length-1]:null;context.hasMore=!!data?.has_more && !!context.cursor;renderHistorySearch(context);
+ }catch(error){if(currentHistorySearch(context) && version===historySearchVersion){$('#history-search-status').textContent='Не удалось выполнить поиск.';if(['PGRST202','42883'].includes(error.code))notify('Для поиска по истории выполните актуальный setup_all.sql.');else fail(error);}}
+ finally{if(historySearchContext===context){context.busy=false;setBusy($('#history-search-submit'),false);setBusy($('#history-search-more'),false);}}
+}
+$('#history-search-open').addEventListener('click',()=>{
+ const roomId=activeRoom?.id,uid=user?.id;if(!roomId || !uid)return;const context={roomId,userId:uid,epoch:mediaCacheEpoch,query:'',items:[],cursor:null,hasMore:false,busy:false};historySearchContext=context;++historySearchVersion;
+ $('#history-search-query').value=$('#message-search-input').value.trim().slice(0,100);$('#history-search-results').replaceChildren();$('#history-search-status').textContent='';$('#history-search-more').classList.add('hidden');setBusy($('#history-search-submit'),false);setBusy($('#history-search-more'),false);if(!$('#history-search-dialog').open)$('#history-search-dialog').showModal();$('#history-search-query').focus();
+});
+$('#history-search-close').addEventListener('click',()=>$('#history-search-dialog').close());
+$('#history-search-dialog').addEventListener('close',()=>{historySearchContext=null;++historySearchVersion;$('#history-search-results').replaceChildren();$('#history-search-query').value='';});
+$('#history-search-query').addEventListener('input',()=>{++historySearchVersion;const context=historySearchContext;if(context){context.query='';context.items=[];context.cursor=null;context.hasMore=false;}$('#history-search-results').replaceChildren();$('#history-search-status').textContent='';$('#history-search-more').classList.add('hidden');});
+$('#history-search-form').addEventListener('submit',e=>{e.preventDefault();runHistorySearch(historySearchContext,true);});
+$('#history-search-more').addEventListener('click',()=>runHistorySearch(historySearchContext,false));
+$('#history-search-results').addEventListener('click',e=>{const context=historySearchContext,button=e.target.closest('[data-history-jump]');if(!button || !currentHistorySearch(context))return;const node=[...$('#messages').querySelectorAll('.message')].find(el=>el.dataset.messageId===button.dataset.historyJump);if(!node)return notify('Сообщение найдено в истории. Чтобы перейти к нему в чате, загрузите более ранние сообщения.');$('#history-search-dialog').close();closeMessageSearch();node.scrollIntoView({behavior:'smooth',block:'center'});});
+
 
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
 $('#message-form').addEventListener('submit', async e => {
