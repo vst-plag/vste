@@ -37,6 +37,7 @@ const formatTime = (date) => {
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
+let currentMessages = [], replyMessage = null, messageLoadVersion = 0, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
 function fail(error) { console.error(error); notify(error?.message || 'Что-то пошло не так. Попробуйте ещё раз.'); }
@@ -67,17 +68,19 @@ async function startSession(currentUser) {
   profile = data; await resolveAvatar(profile); applyProfile();
   showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
   if (pendingCommunityInvite) await acceptCommunityInvite();
-  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) loadRooms().catch(console.error); }, 20000);
+  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) { loadRooms().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
 }
 function resetSession() {
   finishCall(false); finishGroupCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
+  if (reactionChannel && client) client.removeChannel(reactionChannel); reactionChannel = null;
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
-  avatarCache.clear(); clearAvatarPreview(); communities = []; selectedCommunityId = null; communityAvailable = false;
+  if ($('#community-members-dialog').open) $('#community-members-dialog').close();
+  avatarCache.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion;
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
 }
@@ -88,6 +91,7 @@ function subscribe() {
       scheduleRefresh();
       if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail);
     })
+    .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, payload => { if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail); scheduleRefresh(); })
     .on('postgres_changes', {event:'*', schema:'public', table:'room_members'}, () => scheduleRefresh())
     .subscribe(status => {
       if (status === 'SUBSCRIBED') { scheduleRefresh(); if (activeRoom) loadMessages(activeRoom.id).catch(fail); }
@@ -129,7 +133,7 @@ async function loadRooms() {
       syncCallDock(); notify('Доступ к чату больше недоступен.');
     }
   }
-  renderRooms();
+  renderRooms(); if (selectedCommunityId) refreshVisibleVoiceRoster().catch(console.error);
 }
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
@@ -152,7 +156,7 @@ function renderRooms() {
     $('#community-create-channel').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-create-voice').classList.toggle('hidden', community.owner_id !== user.id);
     $('#community-copy-invite').classList.toggle('hidden', community.owner_id !== user.id);
-    $('#community-voice-list').innerHTML = (community.voice_channels || []).map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<div class="community-voice-row"><button type="button" class="community-channel ${groupCall?.voice && groupCall.roomId === r.id ? 'active' : ''}" data-voice-id="${escapeHTML(r.id)}"><span>◖</span> ${escapeHTML(r.displayName)}</button>${community.owner_id === user.id ? `<button type="button" class="voice-delete" data-delete-voice="${escapeHTML(r.id)}" aria-label="Удалить голосовой канал ${escapeHTML(r.displayName)}" title="Удалить канал">×</button>` : ''}</div>`).join('');
+    $('#community-voice-list').innerHTML = (community.voice_channels || []).map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<div class="voice-channel-block"><div class="community-voice-row"><button type="button" class="community-channel ${groupCall?.voice && groupCall.roomId === r.id ? 'active' : ''}" data-voice-id="${escapeHTML(r.id)}"><span>◖</span> ${escapeHTML(r.displayName)}</button>${community.owner_id === user.id ? `<button type="button" class="voice-delete" data-delete-voice="${escapeHTML(r.id)}" aria-label="Удалить голосовой канал ${escapeHTML(r.displayName)}" title="Удалить канал">×</button>` : ''}</div><div class="voice-participants">${(voiceRosterCache.get(r.id) || []).map(p => `<div class="voice-participant"><span class="voice-participant-avatar">${escapeHTML(initial(p.name))}</span>${escapeHTML(p.name || 'Участник')}</div>`).join('')}</div></div>`).join('');
     $('#community-channel-list').innerHTML = community.channels.map(id => rooms.find(r => r.id === id)).filter(Boolean).map(r => `<button type="button" class="community-channel ${activeRoom?.id === r.id ? 'active' : ''}" data-room-id="${escapeHTML(r.id)}"><span>#</span> ${escapeHTML(r.displayName)}</button>`).join('');
   }
   const markup = list.length ? list.map(r => `<button class="room-row ${activeRoom?.id === r.id ? 'active' : ''}" data-id="${r.id}"><span class="avatar ${r.type}" ${r.type === 'direct' ? `style="background:${avatarColor(r.room_members.find(m => m.user_id !== user.id)?.profiles?.avatar_color)}"` : ''}>${r.type === 'channel' ? '♬' : r.type === 'direct' ? avatarContents(r.room_members.find(m => m.user_id !== user.id)?.profiles, r.displayName) : escapeHTML(initial(r.displayName))}</span><span class="room-copy"><span class="room-top"><strong>${escapeHTML(r.displayName)}</strong><time>${r.last ? formatTime(r.last.created_at) : ''}</time></span><span class="room-preview">${escapeHTML(r.last?.content || 'Пока нет сообщений')}</span></span></button>`).join('') : '<div class="list-empty">Здесь пока ничего нет.<br>Начните новый разговор ✨</div>';
@@ -210,6 +214,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
+  if (activeRoom?.id !== id) clearReply();
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
@@ -217,17 +222,55 @@ async function openRoom(id) {
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
   await loadMessages(id);
 }
+function subscribeReactions() {
+  if (reactionChannel || !client || !user) return;
+  reactionChannel = client.channel('message-reactions-' + user.id)
+    .on('postgres_changes', {event:'*',schema:'public',table:'message_reactions'}, () => { if (activeRoom) loadMessages(activeRoom.id).catch(console.error); }).subscribe();
+}
+async function loadReactionRows(messages) {
+  const rows = [];
+  for (let i = 0; i < messages.length; i += 100) {
+    const result = await client.from('message_reactions').select('message_id,user_id,emoji').in('message_id', messages.slice(i,i+100).map(m => m.id));
+    if (result.error) return result;
+    rows.push(...(result.data || []));
+  }
+  return {data:rows};
+}
+function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
-  const {data, error} = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles(nickname)').eq('room_id', roomId).order('created_at', {ascending:true});
-  if (error) throw error;
-  if (!activeRoom || activeRoom.id !== roomId) return;
-  const attachments = await Promise.all(data.map(async m => { if (!m.file_path) return null; const {data: signed, error} = await client.storage.from('chat-files').createSignedUrl(m.file_path, 3600); return error ? null : signed.signedUrl; }));
-  if (!activeRoom || activeRoom.id !== roomId) return;
-  const container = $('#messages');
-  const nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
-  container.innerHTML = data.length ? data.map((m, index) => `<div class="message ${m.sender_id === user.id ? 'mine' : ''}">${m.sender_id !== user.id ? `<div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')}</div>` : ''}<div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}</div><time>${formatTime(m.created_at)}</time></div>`).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+  const version = ++messageLoadVersion;
+  let result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,reply_to,edited_at,profiles(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
+  let features = true;
+  if (result.error && ['42703','PGRST204'].includes(result.error.code)) {
+    features = false;
+    result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
+  }
+  if (result.error) throw result.error;
+  const data = result.data;
+  if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
+  const authors = new Map(data.filter(m => m.profiles?.avatar_path).map(m => [m.profiles.avatar_path,m.profiles]));
+  await Promise.all([...authors.values()].map(resolveAvatar));
+  for (const m of data) if (m.profiles?.avatar_path) m.profiles.avatar_url = authors.get(m.profiles.avatar_path)?.avatar_url;
+  const [attachments, reactionResult] = await Promise.all([
+    Promise.all(data.map(async m => { if (!m.file_path) return null; const {data: signed, error} = await client.storage.from('chat-files').createSignedUrl(m.file_path, 3600); return error ? null : signed.signedUrl; })),
+    features && data.length ? loadReactionRows(data) : Promise.resolve({data:[]})
+  ]);
+  if (reactionResult.error) { console.warn(reactionResult.error); features = false; }
+  if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
+  currentMessages = data; messageFeaturesAvailable = features; if (features && data.length) subscribeReactions();
+  const reactions = reactionResult.data || [], byId = new Map(data.map(m => [m.id,m]));
+  const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+  container.innerHTML = data.length ? data.map((m, index) => {
+    const parent = m.reply_to && byId.get(m.reply_to);
+    const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
+    const counts = ['👍','❤️','😂','🎉'].map(emoji => { const items = reactions.filter(r => r.message_id === m.id && r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}">${emoji} ${items.length}</button>` : ''; }).join('');
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button>${['👍','❤️','😂','🎉'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}</div>` : '';
+    const author = m.sender_id === user.id ? profile : m.profiles;
+    return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}"><span class="message-author-avatar" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</span>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
+  }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }
+
 async function findUsers() {
   const query = $('#user-search').value.trim();
   if (!query) { $('#user-results').innerHTML = ''; return; }
@@ -281,6 +324,7 @@ $('.rail').addEventListener('click', e => {
   const communityButton = e.target.closest('[data-community-id]');
   if (communityButton) {
     selectedCommunityId = communityButton.dataset.communityId;
+    refreshVisibleVoiceRoster().catch(console.error);
     const community = communities.find(c => c.id === selectedCommunityId);
     const roomId = community?.channels.find(id => rooms.some(room => room.id === id));
     if (roomId) openRoom(roomId).catch(fail); else { activeRoom = null; $('#messages').replaceChildren(); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); renderRooms(); $('#app').classList.remove('chat-open'); syncCallDock(); }
@@ -294,7 +338,27 @@ $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-op
 $('#message-form').addEventListener('submit', async e => {
   e.preventDefault(); const input = $('#message-input'), content = input.value.trim(), roomId = activeRoom?.id; if (!content || !roomId) return;
   const button = e.submitter; setBusy(button, true);
-  try { const {error} = await client.from('messages').insert({room_id:roomId,sender_id:user.id,content}); if (error) throw error; if (input.value.trim() === content) input.value = ''; await Promise.all([loadMessages(roomId), loadRooms()]); $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
+  try { const payload = {room_id:roomId,sender_id:user.id,content}; if (replyMessage?.roomId === roomId) payload.reply_to = replyMessage.id; const {error} = await client.from('messages').insert(payload); if (error) throw error; if (input.value.trim() === content) input.value = ''; if (replyMessage?.roomId === roomId) clearReply(); await Promise.all([loadMessages(roomId), loadRooms()]); if (activeRoom?.id === roomId) $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
+});
+$('#cancel-reply').addEventListener('click', clearReply);
+$('#messages').addEventListener('click', async e => {
+  const button = e.target.closest('[data-message-action]'), roomId = activeRoom?.id; if (!button || !roomId) return;
+  const message = currentMessages.find(m => m.id === button.dataset.id); if (!message) return;
+  if (button.dataset.messageAction === 'reply') {
+    if ($('#message-form').classList.contains('hidden')) return notify('В этом канале вы не можете писать.');
+    replyMessage = {id:message.id,roomId}; $('#reply-label').textContent = `Ответ: ${message.profiles?.nickname || 'Участник'} · ${(message.content || message.file_name || 'Вложение').slice(0,80)}`; $('#reply-bar').classList.remove('hidden'); $('#message-input').focus(); return;
+  }
+  let result;
+  try {
+    if (button.dataset.messageAction === 'edit') {
+      if (message.sender_id !== user.id) return;
+      const content = window.prompt('Изменить сообщение:', message.content); if (content === null || content.trim() === message.content) return;
+      if (!content.trim() || content.trim().length > 4000) return notify('Введите сообщение длиной до 4000 символов.');
+      result = await client.rpc('edit_message',{p_message_id:message.id,p_content:content.trim()});
+    } else if (button.dataset.messageAction === 'reaction') result = await client.rpc('toggle_message_reaction',{p_message_id:message.id,p_emoji:button.dataset.emoji});
+    if (result?.error) throw result.error;
+    if (activeRoom?.id === roomId) await loadMessages(roomId);
+  } catch (error) { fail(error); }
 });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
 
@@ -619,6 +683,57 @@ $('#community-form').addEventListener('submit', async e => {
   } catch (error) { fail(error); } finally { setBusy(button, false); }
 });
 
+// Список участников и простые роли сообщества.
+let membersCommunityId = null, communityMembers = [];
+async function showCommunityMembers(id) {
+  const {data,error} = await client.rpc('list_community_members',{p_community_id:id}); if (error) throw error;
+  if (membersCommunityId !== id || !$('#community-members-dialog').open) return;
+  communityMembers = data || []; await Promise.all(communityMembers.map(resolveAvatar));
+  if (membersCommunityId !== id || !$('#community-members-dialog').open) return;
+  const community = communities.find(c => c.id === id); if (!community) return;
+  const owner = community.owner_id === user.id, actor = communityMembers.find(m => m.id === user.id);
+  $('#community-members-list').innerHTML = communityMembers.map(member => {
+    const isOwner = member.id === community.owner_id, isAdmin = member.role === 'admin';
+    const role = isOwner ? 'Владелец' : isAdmin ? 'Администратор' : 'Участник';
+    const roleButton = owner && !isOwner ? `<button type="button" class="member-action" data-community-action="role" data-id="${escapeHTML(member.id)}" data-admin="${isAdmin}">${isAdmin ? 'Снять админа' : 'Сделать админом'}</button>` : '';
+    const removeButton = member.id !== user.id && !isOwner && (owner || (actor?.role === 'admin' && !isAdmin)) ? `<button type="button" class="member-action danger" data-community-action="remove" data-id="${escapeHTML(member.id)}">Удалить</button>` : '';
+    return `<div class="member-row"><span class="avatar" style="background:${avatarColor(member.avatar_color)}">${avatarContents(member,member.name)}</span><div class="member-info"><strong>${escapeHTML(member.name || 'Участник')}</strong><small>${role}${member.username ? ' · @' + escapeHTML(member.username) : ''}</small></div><div class="member-actions">${roleButton}${removeButton}</div></div>`;
+  }).join('');
+}
+$('#community-members-open').addEventListener('click', () => {
+  if (!selectedCommunityId) return; membersCommunityId = selectedCommunityId;
+  $('#community-members-list').textContent = 'Загрузка...'; $('#community-members-dialog').showModal(); showCommunityMembers(membersCommunityId).catch(fail);
+});
+$('#community-members-close').addEventListener('click', () => $('#community-members-dialog').close());
+$('#community-members-dialog').addEventListener('close', () => { membersCommunityId = null; communityMembers = []; });
+$('#community-members-list').addEventListener('click', async e => {
+  const button = e.target.closest('[data-community-action]'), id = membersCommunityId; if (!button || !id) return;
+  const member = communityMembers.find(m => m.id === button.dataset.id); if (!member) return;
+  const remove = button.dataset.communityAction === 'remove';
+  if (remove && !window.confirm(`Удалить ${member.name || 'участника'} из сообщества и всех его каналов?`)) return;
+  setBusy(button,true);
+  try {
+    const result = remove ? await client.rpc('remove_community_member',{p_community_id:id,p_user_id:member.id}) : await client.rpc('set_community_admin',{p_community_id:id,p_user_id:member.id,p_admin:button.dataset.admin !== 'true'});
+    if (result.error) throw result.error;
+    if (membersCommunityId === id) await showCommunityMembers(id);
+    await loadRooms(); notify(remove ? 'Участник удалён.' : 'Роль изменена.');
+  } catch (error) { fail(error); } finally { setBusy(button,false); }
+});
+
+// Список участников голосовых каналов обновляется вместе с комнатами, без подключения к ним.
+async function refreshVisibleVoiceRoster() {
+  const id = selectedCommunityId, c = communities.find(x => x.id === id); if (!c || voiceRosterLoading) return;
+  voiceRosterLoading = true;
+  try {
+    const values = await Promise.all((c.voice_channels || []).map(async roomId => {
+      const {data,error} = await client.rpc('voice_channel_roster',{p_room_id:roomId}); return {roomId,data,error};
+    }));
+    if (selectedCommunityId !== id) return;
+    for (const value of values) if (!value.error) voiceRosterCache.set(value.roomId,value.data || []);
+    renderRooms();
+  } finally { voiceRosterLoading = false; }
+}
+
 // Ссылки создаются владельцем и действуют семь дней; новая ссылка отзывает старую.
 async function acceptCommunityInvite() {
   const token = pendingCommunityInvite; if (!token || !user) return;
@@ -691,7 +806,7 @@ async function joinVoiceChannel(roomId) {
     if (error) throw error;
     if (groupCall !== g) { await client.rpc('leave_voice_channel',{p_room_id:roomId,p_session_id:session}); return; }
     g.voiceSession = session; mergeVoiceRoster(g,data || []); g.voiceHeartbeat = setInterval(() => refreshVoiceSession(g),15000);
-    renderRooms(); syncSidebarCall();
+    voiceRosterCache.set(roomId,g.voiceRoster); renderRooms(); syncSidebarCall();
     await Promise.all(g.voiceRoster.filter(m => m.id !== g.localId).map(m => sendGroupSignal(g,m.id,'group_join').catch(console.error)));
   } catch (error) { if (groupCall === g) { fail(error); finishGroupCall(false); } }
 }
@@ -1173,7 +1288,7 @@ function finishGroupCall(tellPeers) {
   for (const peer of g.peers.values()) { peer.pc.onconnectionstatechange = null; peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.close(); }
   g.stream?.getTracks().forEach(track => track.stop());
   $('#group-local-video').srcObject = null; $('#group-remote-media').replaceChildren();
-  if ($('#group-call-dialog').open) $('#group-call-dialog').close(); syncCallDock(); syncSidebarCall(); if (g.voice) renderRooms();
+  if ($('#group-call-dialog').open) $('#group-call-dialog').close(); syncCallDock(); syncSidebarCall(); if (g.voice) { voiceRosterCache.set(g.roomId,(g.voiceRoster || []).filter(m => m.id !== g.localId)); renderRooms(); }
 }
 $('#group-call-accept').addEventListener('click', acceptGroupCall);
 $('#group-call-leave').addEventListener('click', () => finishGroupCall(true));
