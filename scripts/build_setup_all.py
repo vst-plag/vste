@@ -29,6 +29,7 @@ parts = [
     'upgrade_community_custom_roles.sql',
     'upgrade_community_audit.sql',
     'upgrade_community_role_permissions.sql',
+    'upgrade_community_channel_details.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.

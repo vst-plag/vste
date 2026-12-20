@@ -3,7 +3,7 @@ begin;
 alter table public.community_moderation_log drop constraint if exists community_moderation_log_action_check;
 alter table public.community_moderation_log add constraint community_moderation_log_action_check check(action in (
  'ban','unban','member_join','member_leave','admin_grant','admin_revoke',
- 'role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','voice_create','voice_delete','settings_update'
+ 'role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','text_edit','voice_create','voice_delete','settings_update'
 ));
 create index if not exists community_moderation_log_recent_idx on public.community_moderation_log(community_id,created_at desc,id desc);
 -- События фиксируются в той же транзакции, что и исходная операция. Исторические действия не восстанавливаются.
