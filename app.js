@@ -85,6 +85,7 @@ let blockedUsers = [], blocksAvailable = false, blocksVersion = 0, selectedCardI
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
 let friends = [], friendsAvailable = false, friendsViewOpen = false, friendsTab = 'friends', friendsVersion = 0, friendsChannel = null, friendsRefreshTimer = null;
 const pendingReactions = new Map();
+let messagePageRoom=null, messagePageLimit=100;
 let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, lastMessageContentKey = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
 function notify(text) { const el = $('#toast'); el.textContent = text; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 4000); }
@@ -114,12 +115,16 @@ async function startSession(currentUser) {
   user = currentUser;
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
+  if (user?.id !== currentUser.id) return;
   profile = data; applyProfile();
   const sessionProfile = profile;
   resolveAvatar(sessionProfile).then(() => { if (profile === sessionProfile && user?.id === currentUser.id) applyProfile(); }).catch(console.error);
-  showApp(); updatePresence(); await Promise.all([loadRooms(),loadFriends().catch(console.error),loadBlocks().catch(console.error)]); subscribe(); subscribeCalls();
-  if (pendingCommunityInvite) await acceptCommunityInvite();
-  else if (user && !activeRoom) openFriendsView('friends');
+  showApp(); updatePresence(); subscribe(); subscribeCalls();
+  const initialRooms=loadRooms().catch(error=>{fail(error);});
+  loadBlocks().catch(console.error);
+  if (pendingCommunityInvite) {loadFriends().catch(console.error);await initialRooms;if(user?.id===currentUser.id)await acceptCommunityInvite();}
+  else if (user?.id===currentUser.id && !activeRoom) openFriendsView('friends');
+  if(user?.id!==currentUser.id)return;
   clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && (!document.hidden || call)) { loadRooms().catch(console.error); loadFriends().catch(console.error); loadBlocks().catch(console.error); refreshContactPermissions().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
 }
 function resetSession() {
@@ -326,7 +331,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) { clearReply(); closeMessageSearch(); }
+  if (activeRoom?.id !== id) { clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -341,13 +346,9 @@ function subscribeReactions() {
     .on('postgres_changes', {event:'*',schema:'public',table:'message_reactions'}, payload => { const id = payload.new?.message_id || payload.old?.message_id; if (activeRoom && (!id || currentMessages.some(m => m.id === id))) loadMessages(activeRoom.id).catch(console.error); }).subscribe();
 }
 async function loadReactionRows(messages) {
-  const rows = [];
-  for (let i = 0; i < messages.length; i += 100) {
-    const result = await client.from('message_reactions').select('message_id,user_id,emoji').in('message_id', messages.slice(i,i+100).map(m => m.id));
-    if (result.error) return result;
-    rows.push(...(result.data || []));
-  }
-  return {data:rows};
+  const groups=[];for(let i=0;i<messages.length;i+=100)groups.push(messages.slice(i,i+100).map(m=>m.id));
+  const results=await Promise.all(groups.map(ids=>client.from('message_reactions').select('message_id,user_id,emoji').in('message_id',ids)));
+  const failure=results.find(result=>result.error);return failure || {data:results.flatMap(result=>result.data || [])};
 }
 // Пока запрос сохраняется, показываем локальное состояние поверх серверного снимка.
 function reactionKey(roomId, messageId, emoji, userId) { return JSON.stringify([roomId,messageId,emoji,userId]); }
@@ -441,15 +442,27 @@ function reconcileMessages(container, markup) {
 function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
   const version = ++messageLoadVersion;
-  let result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,reply_to,edited_at,profiles!sender_id(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
-  let features = true;
-  if (result.error && ['42703','PGRST204'].includes(result.error.code)) {
-    features = false;
-    result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles!sender_id(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
-  }
-  if (result.error) throw result.error;
-  const data = result.data;
+  if(typeof messagePageRoom!=='undefined' && messagePageRoom!==roomId){messagePageRoom=roomId;messagePageLimit=100;}
+  const limit=typeof messagePageLimit==='undefined'?100:messagePageLimit;
+  const modern='id,content,sender_id,created_at,file_path,file_name,file_type,reply_to,edited_at,profiles!sender_id(nickname,avatar_color,avatar_path)';
+  const legacy='id,content,sender_id,created_at,file_path,file_name,file_type,profiles!sender_id(nickname,avatar_color,avatar_path)';
+  const page=(columns,start)=>client.from('messages').select(columns).eq('room_id',roomId).order('created_at',{ascending:false}).order('id',{ascending:false}).range(start,start+99);
+  let features=true,columns=modern,first=await page(columns,0);
+  if(first.error && ['42703','PGRST204'].includes(first.error.code)){features=false;columns=legacy;first=await page(columns,0);}
+  if(first.error)throw first.error;
+  const pages=[first.data || []];
+  if(pages[0].length===100 && limit>100){const rest=await Promise.all(Array.from({length:Math.ceil(limit/100)-1},(_,i)=>page(columns,(i+1)*100)));for(const result of rest){if(result.error)throw result.error;pages.push(result.data || []);}}
+  const seen=new Set(),data=[];
+  for(const item of pages.flat())if(!seen.has(item.id)){seen.add(item.id);data.push(item);}
+  data.reverse();
+  const more=pages[pages.length-1].length===100;
   if (!activeRoom || activeRoom.id !== roomId || version !== messageLoadVersion) return;
+  const older=$('#load-older-messages'); if(older?.classList)older.classList.toggle('hidden',!more);
+  // При первом открытии показываем текст сразу, не ожидая подписи файлов и реакции.
+  if(lastMessageContentKey===null){
+    const initialMarkup=data.length?data.map(m=>`<div class="message ${m.sender_id===user.id?'mine':''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(m.profiles?.avatar_color)}">${avatarContents(m.profiles,m.profiles?.nickname)}</button><div class="message-meta">${escapeHTML(m.profiles?.nickname || 'Пользователь')} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${escapeHTML(m.content || '')}${m.file_path?' <small>Загрузка вложения…</small>':''}</div></div>`).join(''):'<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
+    const container=$('#messages');container.innerHTML=initialMarkup;container.scrollTop=container.scrollHeight;
+  }
   const authors = new Map(data.filter(m => m.profiles?.avatar_path).map(m => [m.profiles.avatar_path,m.profiles]));
   if(typeof prefetchSignedUrls === 'function') await Promise.all([prefetchSignedUrls('profile-avatars',[...authors.keys()],avatarCache,avatarInFlight),prefetchSignedUrls('chat-files',data.map(m=>m.file_path),attachmentCache,attachmentInFlight)]);
   const [, attachments, reactionResult] = await Promise.all([
@@ -554,11 +567,13 @@ async function loadFriends() {
   const uid = user.id, version = ++friendsVersion;
   const {data,error} = await client.rpc('list_friendships');
   if (error && !['PGRST202','42883'].includes(error.code)) throw error;
-  const result = error ? [] : (data || []); await Promise.all(result.map(resolveAvatar));
+  const result = error ? [] : (data || []);
   if (!user || user.id !== uid || version !== friendsVersion) return;
+  for(const person of result){const cached=avatarCache.get(person.avatar_path);if(cached?.until>Date.now())person.avatar_url=cached.url;}
   friends = result; friendsAvailable = !error;
   if (friendsAvailable) subscribeFriends();
   renderFriends();
+  prefetchSignedUrls('profile-avatars',result.map(p=>p.avatar_path),avatarCache,avatarInFlight).then(()=>Promise.all(result.map(resolveAvatar))).then(()=>{if(user?.id===uid && version===friendsVersion)renderFriends();}).catch(console.error);
 }
 function renderFriends() {
   const incoming = friends.filter(f => f.status === 'incoming').length;
@@ -682,6 +697,12 @@ $('#message-form').addEventListener('submit', async e => {
   e.preventDefault(); const input = $('#message-input'), content = input.value.trim(), roomId = activeRoom?.id; if (!content || !roomId) return;
   const button = e.submitter; setBusy(button, true);
   try { const payload = {room_id:roomId,sender_id:user.id,content}; if (replyMessage?.roomId === roomId) payload.reply_to = replyMessage.id; const {error} = await client.from('messages').insert(payload); if (error) throw error; if (input.value.trim() === content) input.value = ''; if (replyMessage?.roomId === roomId) clearReply(); await Promise.all([loadMessages(roomId), loadRooms()]); if (activeRoom?.id === roomId) $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
+});
+$('#load-older-messages').addEventListener('click',async()=>{
+ const button=$('#load-older-messages'),roomId=activeRoom?.id;if(!roomId || button.disabled)return;
+ const container=$('#messages'),oldHeight=container.scrollHeight,oldTop=container.scrollTop,previous=messagePageLimit;
+ messagePageLimit+=100;setBusy(button,true);
+ try{await loadMessages(roomId);if(activeRoom?.id===roomId)container.scrollTop=oldTop+(container.scrollHeight-oldHeight);}catch(error){if(activeRoom?.id===roomId)messagePageLimit=previous;fail(error);}finally{setBusy(button,false);}
 });
 $('#cancel-reply').addEventListener('click', clearReply);
 $('#messages').addEventListener('click', async e => {
