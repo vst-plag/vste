@@ -43,6 +43,7 @@ parts = [
     'upgrade_message_context.sql',
     'upgrade_community_message_permissions.sql',
     'upgrade_community_timeouts.sql',
+    'upgrade_message_edit_conflicts.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.

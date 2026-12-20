@@ -156,6 +156,7 @@ function resetSession() {
   if ($('#community-pins-dialog').open) $('#community-pins-dialog').close();
   if ($('#history-search-dialog').open) $('#history-search-dialog').close();
   if ($('#message-context-dialog').open) $('#message-context-dialog').close();
+  if ($('#message-edit-dialog').open) $('#message-edit-dialog').close();
   $('#message-context-list').replaceChildren();
   $('#history-search-query').value='';$('#history-search-results').replaceChildren();
   $('#community-pins-list').replaceChildren();
@@ -909,16 +910,29 @@ $('#messages').addEventListener('click', async e => {
       return;
     }
     if (button.dataset.messageAction === 'edit') {
-      if (message.sender_id !== user.id) return;
-      const content = window.prompt('Изменить сообщение:', message.content); if (content === null || content.trim() === message.content) return;
-      if (!content.trim() || content.trim().length > 4000) return notify('Введите сообщение длиной до 4000 символов.');
-      result = await client.rpc('edit_message',{p_message_id:message.id,p_content:content.trim()});
+      if (message.sender_id !== user?.id || typeof message.content !== 'string') return;
+      messageEditContext={roomId,messageId:message.id,userId:user.id,epoch:mediaCacheEpoch,original:message.content,editedAt:message.edited_at || null};
+      $('#message-edit-content').value=message.content;$('#message-edit-error').textContent='';if(!$('#message-edit-dialog').open)$('#message-edit-dialog').showModal();$('#message-edit-content').focus();return;
     }
     if (result?.error) throw result.error;
     if (activeRoom?.id === roomId) await loadMessages(roomId);
   } catch (error) { fail(error); }
 });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); } });
+let messageEditContext=null;
+$('#message-edit-close').addEventListener('click',()=>$('#message-edit-dialog').close());
+$('#message-edit-dialog').addEventListener('close',()=>{messageEditContext=null;$('#message-edit-content').value='';$('#message-edit-error').textContent='';});
+$('#message-edit-form').addEventListener('submit',async e=>{
+ e.preventDefault();const context=messageEditContext,button=e.submitter;if(!context || !button || button.disabled || user?.id!==context.userId || mediaCacheEpoch!==context.epoch || activeRoom?.id!==context.roomId)return;
+ const content=$('#message-edit-content').value.trim();if(!content || content.length>4000){$('#message-edit-error').textContent='Введите сообщение длиной до 4000 символов.';return;}if(content===context.original){$('#message-edit-dialog').close();return;}
+ setBusy(button,true);$('#message-edit-content').readOnly=true;$('#message-edit-error').textContent='';try{
+  const {data,error}=await client.rpc('edit_message_if_unchanged',{p_message_id:context.messageId,p_content:content,p_expected_content:context.original,p_expected_edited_at:context.editedAt});
+  if(user?.id!==context.userId || mediaCacheEpoch!==context.epoch || messageEditContext!==context)return;
+  if(error)throw error;
+  if(!data){$('#message-edit-error').textContent='Сообщение изменилось, было удалено или доступ утрачен. Скопируйте свой текст и откройте сообщение заново.';return;}
+  if($('#message-edit-dialog').open)$('#message-edit-dialog').close();if(activeRoom?.id===context.roomId)await loadMessages(context.roomId);if(user?.id===context.userId && mediaCacheEpoch===context.epoch)loadRooms().catch(console.error);
+ }catch(error){if(user?.id!==context.userId || mediaCacheEpoch!==context.epoch || messageEditContext!==context)return;$('#message-edit-error').textContent=['PGRST202','42883'].includes(error.code)?'Обновите базу: выполните актуальный setup_all.sql. Текст сохранён в этом окне.':(error?.message || 'Не удалось сохранить сообщение.');}finally{setBusy(button,false);$('#message-edit-content').readOnly=false;}
+});
 
 
 
