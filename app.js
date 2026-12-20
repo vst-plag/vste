@@ -102,7 +102,7 @@ function resetSession() {
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
   if ($('#user-card-dialog').open) $('#user-card-dialog').close();
-  $('#account-email').value = ''; $('#account-id').value = ''; $('#password-change-form').reset();
+  $('#account-email').value = ''; $('#account-id').value = ''; $('#password-change-form').reset(); $('#email-change-form').reset();
   document.documentElement.style.removeProperty('--accent');
   if ($('#members-dialog').open) $('#members-dialog').close();
   if ($('#invite-dialog').open) $('#invite-dialog').close();
@@ -257,7 +257,7 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) clearReply();
+  if (activeRoom?.id !== id) { clearReply(); closeMessageSearch(); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -396,7 +396,7 @@ async function loadMessages(roomId) {
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
   const contentKey = JSON.stringify([roomId,data,attachments,features,profile?.nickname,profile?.avatar_url,profile?.avatar_color]);
   const renderKey = JSON.stringify([contentKey,reactions]);
-  if (lastMessageRender === renderKey) return;
+  if (lastMessageRender === renderKey) { if (typeof applyMessageSearch === 'function') applyMessageSearch(); return; }
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
   const countsFor = m => ['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => { const items = (reactionByMessage.get(m.id) || []).filter(r => r.emoji === emoji); return items.length ? `<button type="button" class="reaction ${items.some(r => r.user_id === user.id) ? 'active' : ''} ${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id)) ? 'pending' : ''}" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" data-count="${items.length}" aria-busy="${pendingReactions.has(reactionKey(roomId,m.id,emoji,user.id))}">${emoji} ${items.length}</button>` : ''; }).join('');
   if (lastMessageContentKey === contentKey) {
@@ -410,6 +410,7 @@ async function loadMessages(roomId) {
       if (reactionsEl.innerHTML !== counts) reactionsEl.innerHTML = counts;
     }
     lastMessageRender = renderKey;
+    if (typeof applyMessageSearch === 'function') applyMessageSearch();
     return;
   }
   const markup = data.length ? data.map((m, index) => {
@@ -422,6 +423,7 @@ async function loadMessages(roomId) {
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
   if (lastMessageContentKey !== null) reconcileMessages(container,markup); else container.innerHTML = markup;
   lastMessageRender = renderKey; lastMessageContentKey = contentKey;
+  if (typeof applyMessageSearch === 'function') applyMessageSearch();
   if (nearBottom) container.scrollTop = container.scrollHeight;
 }
 
@@ -440,8 +442,9 @@ function updateRoomType() { const direct = $('#room-type').value === 'direct'; $
 
 document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', () => {
   authMode = button.dataset.auth; document.querySelectorAll('[data-auth]').forEach(b => b.classList.toggle('active', b === button));
-  $('#nickname-label').classList.toggle('hidden', authMode !== 'signup'); $('#nickname').required = authMode === 'signup'; $('#username-label').classList.toggle('hidden', authMode !== 'signup'); $('#username').required = authMode === 'signup'; $('#auth-submit').innerHTML = authMode === 'signup' ? 'Создать аккаунт <span>→</span>' : 'Войти <span>→</span>';
+  $('#nickname-label').classList.toggle('hidden', authMode !== 'signup'); $('#nickname').required = authMode === 'signup'; $('#username-label').classList.toggle('hidden', authMode !== 'signup'); $('#username').required = authMode === 'signup'; $('#auth-submit').innerHTML = `${escapeHTML(window.VsteI18n?.t(authMode === 'signup' ? 'Создать аккаунт' : 'Войти') || (authMode === 'signup' ? 'Создать аккаунт' : 'Войти'))} <span>→</span>`;
 }));
+document.addEventListener('vste-language-changed', () => { const button=$('#auth-submit'); button.innerHTML=`${escapeHTML(window.VsteI18n?.t(authMode === 'signup' ? 'Создать аккаунт' : 'Войти') || 'Войти')} <span>→</span>`; });
 $('#auth-form').addEventListener('submit', async e => {
   e.preventDefault(); if (!client) return notify('Сначала укажите ключи Supabase в app.js');
   const button = $('#auth-submit'); setBusy(button, true);
@@ -590,6 +593,20 @@ $('.rail').addEventListener('click', e => {
   if (filterButton) { selectedCommunityId = null; setRoomFilter(filterButton.dataset.railFilter); openFriendsView(); }
 });
 $('#search').addEventListener('input', renderRooms);
+// Поиск выполняется локально только среди сообщений открытого чата; текст запроса не отправляется.
+function applyMessageSearch() {
+  const bar=$('#message-search-bar'), field=$('#message-search-input'); if (!bar || !field) return;
+  const query=bar.classList.contains('hidden')?'':field.value.trim().toLocaleLowerCase();
+  const byId=new Map(currentMessages.map(m=>[m.id,m]));let count=0;
+  for(const node of $('#messages').querySelectorAll('.message')) { const m=byId.get(node.dataset.messageId),matched=!query || !!m && [m.content,m.file_name,m.profiles?.nickname].some(value=>String(value||'').toLocaleLowerCase().includes(query)); node.classList.toggle('hidden',!matched);if(matched)count++; }
+  $('#message-search-count').textContent=query ? String(count) : '';
+}
+function closeMessageSearch() { $('#message-search-bar').classList.add('hidden');$('#message-search-input').value='';applyMessageSearch(); }
+$('#search-messages-open').addEventListener('click',()=>{$('#message-search-bar').classList.remove('hidden');$('#message-search-input').focus();applyMessageSearch();});
+$('#message-search-close').addEventListener('click',closeMessageSearch);
+$('#message-search-input').addEventListener('input',applyMessageSearch);
+$('#message-search-input').addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closeMessageSearch();$('#search-messages-open').focus();}});
+
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
 $('#message-form').addEventListener('submit', async e => {
   e.preventDefault(); const input = $('#message-input'), content = input.value.trim(), roomId = activeRoom?.id; if (!content || !roomId) return;
@@ -1380,14 +1397,14 @@ if (window.ResizeObserver) new ResizeObserver(positionDockedCall).observe($('#ca
 
 // Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
 // Параметры интерфейса и уведомлений сохраняются только на устройстве.
-const defaultAppPreferences={messageSize:13,compact:false,showTime:true,reduceMotion:false,incomingSound:true,outgoingSound:true,messageNotifications:false,highContrast:false,timeFormat:'24'};
+const defaultAppPreferences={messageSize:13,compact:false,showTime:true,reduceMotion:false,incomingSound:true,outgoingSound:true,messageNotifications:false,highContrast:false,alwaysActions:false,timeFormat:'24'};
 let appPreferences={...defaultAppPreferences};
-try {const stored=JSON.parse(localStorage.getItem('vste-app-preferences')||'{}');for(const key of ['compact','showTime','reduceMotion','incomingSound','outgoingSound','messageNotifications','highContrast'])if(typeof stored[key]==='boolean')appPreferences[key]=stored[key];if(['12','24'].includes(stored.timeFormat))appPreferences.timeFormat=stored.timeFormat;if(Number.isFinite(stored.messageSize))appPreferences.messageSize=Math.max(12,Math.min(20,Math.round(stored.messageSize)));}catch(_){}
+try {const stored=JSON.parse(localStorage.getItem('vste-app-preferences')||'{}');for(const key of ['compact','showTime','reduceMotion','incomingSound','outgoingSound','messageNotifications','highContrast','alwaysActions'])if(typeof stored[key]==='boolean')appPreferences[key]=stored[key];if(['12','24'].includes(stored.timeFormat))appPreferences.timeFormat=stored.timeFormat;if(Number.isFinite(stored.messageSize))appPreferences.messageSize=Math.max(12,Math.min(20,Math.round(stored.messageSize)));}catch(_){}
 function saveAppPreferences(){try{localStorage.setItem('vste-app-preferences',JSON.stringify(appPreferences));}catch(_){}}
-function applyAppPreferences(){document.documentElement.style.setProperty('--message-font-size',`${appPreferences.messageSize}px`);document.body.classList.toggle('compact-messages',appPreferences.compact);document.body.classList.toggle('hide-message-time',!appPreferences.showTime);document.body.classList.toggle('reduce-motion',appPreferences.reduceMotion);document.body.classList.toggle('high-contrast',appPreferences.highContrast);$('#time-format').value=appPreferences.timeFormat;$('#message-size').value=appPreferences.messageSize;$('#message-size-value').textContent=appPreferences.messageSize+' px';for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#high-contrast','highContrast'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).checked=appPreferences[key];}
+function applyAppPreferences(){document.documentElement.style.setProperty('--message-font-size',`${appPreferences.messageSize}px`);document.body.classList.toggle('compact-messages',appPreferences.compact);document.body.classList.toggle('hide-message-time',!appPreferences.showTime);document.body.classList.toggle('reduce-motion',appPreferences.reduceMotion);document.body.classList.toggle('high-contrast',appPreferences.highContrast);document.body.classList.toggle('always-message-actions',appPreferences.alwaysActions);$('#time-format').value=appPreferences.timeFormat;$('#message-size').value=appPreferences.messageSize;$('#message-size-value').textContent=appPreferences.messageSize+' px';for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#high-contrast','highContrast'],['#always-message-actions','alwaysActions'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).checked=appPreferences[key];}
 $('#message-size').addEventListener('input',()=>{appPreferences.messageSize=Number($('#message-size').value);applyAppPreferences();saveAppPreferences();});
-for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#high-contrast','highContrast'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).addEventListener('change',()=>{appPreferences[key]=$(id).checked;if(key==='messageNotifications' && appPreferences[key] && (!window.Notification || Notification.permission!=='granted')) {appPreferences[key]=false;notify('Сначала разрешите уведомления браузера.');}if((key==='incomingSound' && ringMode==='incoming' && !appPreferences[key])||(key==='outgoingSound' && ringMode==='outgoing' && !appPreferences[key]))stopRinging();applyAppPreferences();saveAppPreferences();});
-$('#reset-appearance').addEventListener('click',()=>{for(const key of ['messageSize','compact'])appPreferences[key]=defaultAppPreferences[key];applyAppPreferences();saveAppPreferences();});
+for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#high-contrast','highContrast'],['#always-message-actions','alwaysActions'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).addEventListener('change',()=>{appPreferences[key]=$(id).checked;if(key==='messageNotifications' && appPreferences[key] && (!window.Notification || Notification.permission!=='granted')) {appPreferences[key]=false;notify('Сначала разрешите уведомления браузера.');}if((key==='incomingSound' && ringMode==='incoming' && !appPreferences[key])||(key==='outgoingSound' && ringMode==='outgoing' && !appPreferences[key]))stopRinging();applyAppPreferences();saveAppPreferences();});
+$('#reset-appearance').addEventListener('click',()=>{for(const key of ['messageSize','compact','alwaysActions'])appPreferences[key]=defaultAppPreferences[key];applyAppPreferences();saveAppPreferences();});
 document.querySelectorAll('.close-settings').forEach(b=>b.addEventListener('click',()=>$('#profile-dialog').close()));
 function updateNotificationPermission(){const permission=window.Notification?.permission;$('#notification-permission').textContent=!window.Notification?'Браузер не поддерживает уведомления.':permission==='granted'?'Уведомления разрешены.':permission==='denied'?'Уведомления заблокированы в настройках браузера.':'Разрешение ещё не запрошено.';$('#request-notifications').disabled=!window.Notification || permission==='granted' || permission==='denied';}
 $('#request-notifications').addEventListener('click',async()=>{if(!window.Notification)return;try{const result=await Notification.requestPermission();if(result==='granted'){appPreferences.messageNotifications=true;saveAppPreferences();applyAppPreferences();}updateNotificationPermission();}catch(error){fail(error);}});
@@ -1438,11 +1455,12 @@ async function listVoiceDevices() {
   const output=$('#voice-output'); output.disabled=typeof HTMLMediaElement.prototype.setSinkId!=='function';
   $('#voice-output-hint').textContent=output.disabled?'Выбор динамика не поддерживается этим браузером; используется системное устройство.':'Для выбора динамика браузер может запросить разрешение.';
 }
-function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings'],['account','#account-settings'],['security','#security-settings'],['privacy','#privacy-settings'],['accessibility','#accessibility-settings'],['time','#time-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); if(tab==='account') updateAccountInfo(); if(tab==='privacy') loadBlocks().catch(console.error); if(tab!=='security') $('#password-change-form').reset(); }
+function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings'],['account','#account-settings'],['security','#security-settings'],['privacy','#privacy-settings'],['accessibility','#accessibility-settings'],['time','#time-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); if(tab==='account') updateAccountInfo(); if(tab==='privacy') loadBlocks().catch(console.error); if(tab!=='security') $('#password-change-form').reset(); if(tab!=='account') $('#email-change-form').reset(); }
 function updateAccountInfo() { if (!user || !profile) return; $('#account-name').textContent=profile.nickname; $('#account-handle').textContent=usernameLabel(profile.username); $('#account-email').value=user.email || 'Не указан'; $('#account-id').value=user.id; }
 $('#account-edit').addEventListener('click',()=>openSettings('profile').catch(fail));
 $('#settings-logout').addEventListener('click',()=>{if(window.confirm('Выйти из аккаунта на этом устройстве?')) $('#logout').click();});
 $('#copy-account-id').addEventListener('click',async()=>{try{if(!navigator.clipboard?.writeText)throw new Error('Копирование недоступно. Выделите ID и скопируйте вручную.');await navigator.clipboard.writeText(user.id);notify('ID скопирован.');}catch(error){fail(error);}});
+$('#email-change-form').addEventListener('submit',async e=>{e.preventDefault();if(!user)return;const form=e.currentTarget,email=$('#new-account-email').value.trim();if(!email || email.toLowerCase()===(user.email||'').toLowerCase())return notify('Введите новую почту.');if(!window.confirm(`Отправить запрос на смену почты на ${email}? Подтверждение зависит от настроек Supabase.`))return;const uid=user.id,button=form.querySelector('button[type="submit"]');setBusy(button,true);try{const {data,error}=await client.auth.updateUser({email});if(error)throw error;if(user?.id===uid && data?.user)user=data.user;form.reset();updateAccountInfo();notify('Запрос отправлен. Проверьте старую и новую почту — подтверждение зависит от настроек проекта.');}catch(error){fail(error);}finally{setBusy(button,false);}});
 $('#password-change-form').addEventListener('submit',async e=>{e.preventDefault();if(!user)return;const form=e.currentTarget,password=$('#new-password').value,confirm=$('#confirm-password').value;if(password.length<8)return notify('Пароль должен содержать не менее 8 символов.');if(password!==confirm)return notify('Пароли не совпадают.');if(!window.confirm('Изменить пароль учётной записи?'))return;const button=form.querySelector('button[type="submit"]');setBusy(button,true);try{const {data,error}=await client.auth.updateUser({password});if(error)throw error;if(data?.user && user?.id===data.user.id)user=data.user;form.reset();notify('Пароль изменён.');}catch(error){fail(error);}finally{setBusy(button,false);}});
 $('#logout-other-sessions').addEventListener('click',async()=>{if(!user||!window.confirm('Завершить сеансы на других устройствах?'))return;const button=$('#logout-other-sessions');setBusy(button,true);try{const {error}=await client.auth.signOut({scope:'others'});if(error)throw error;notify('Запрос на завершение других сеансов выполнен.');}catch(error){fail(error);}finally{setBusy(button,false);}});
 $('#time-format').addEventListener('change',()=>{appPreferences.timeFormat=$('#time-format').value==='12'?'12':'24';saveAppPreferences();renderRooms();if(activeRoom){lastMessageRender=null;lastMessageContentKey='time-format-changed';loadMessages(activeRoom.id).catch(console.error);}});
@@ -1451,7 +1469,7 @@ $('#profile-edit-open').addEventListener('click',()=>openSettings('profile').cat
 $('#save-accent').addEventListener('click',async()=>{if(!user || !profile)return;const button=$('#save-accent'),uid=user.id,color=validColor($('#accent-color').value);setBusy(button,true);try{const {data,error}=await client.from('profiles').update({accent_color:color}).eq('id',uid).select().single();if(error)throw error;if(user?.id===uid){profile={...profile,...data};applyProfile();notify('Цвет интерфейса сохранён.');}}catch(error){fail(error);}finally{setBusy(button,false);}});
 document.querySelectorAll('[data-settings-tab]').forEach(b=>b.addEventListener('click',()=>showSettingsTab(b.dataset.settingsTab)));
 $('#close-voice-settings').addEventListener('click',()=>$('#profile-dialog').close());
-$('#profile-dialog').addEventListener('close',()=>{stopMicTest();stopCameraTest();$('#password-change-form').reset();});
+$('#profile-dialog').addEventListener('close',()=>{stopMicTest();stopCameraTest();$('#password-change-form').reset();$('#email-change-form').reset();});
 for (const [selector,key] of [['#voice-input','input'],['#voice-output','output'],['#voice-camera','camera']]) $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).value;saveVoiceSettings();if(key==='input')stopMicTest();if(key==='camera')stopCameraTest();if(key==='output')refreshAudioOutputs();});
 for (const [selector,key] of [['#voice-noise','noise'],['#voice-echo','echo'],['#voice-gain','gain']]) { $(selector).checked=voiceSettings[key]; $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).checked;saveVoiceSettings();stopMicTest();}); }
 $('#voice-volume').value=voiceSettings.volume; $('#voice-volume-value').textContent=voiceSettings.volume+'%';

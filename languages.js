@@ -1,0 +1,74 @@
+// Переводим только заранее известные элементы интерфейса, никогда не сообщения пользователей.
+(() => {
+  const languages={ru:'Русский',en:'English',es:'Español',de:'Deutsch',fr:'Français',it:'Italiano',pt:'Português',tr:'Türkçe',uk:'Українська',zh:'中文'};
+  const codes=Object.keys(languages);
+  // Каждая строка: русский оригинал и девять переводов в порядке списка языков.
+  const rows=[
+['Точка — пространство для общения','Tochka — a place to connect','Tochka — un espacio para conversar','Tochka — Raum für Gespräche','Tochka — un espace pour échanger','Tochka — uno spazio per parlare','Tochka — um espaço para conversar','Tochka — sohbet alanı','Точка — простір для спілкування','Tochka — 交流空间'],
+['Создать аккаунт','Create account','Crear cuenta','Konto erstellen','Créer un compte','Crea account','Criar conta','Hesap oluştur','Створити обліковий запис','创建账户'],
+['Поиск в переписке','Search in chat','Buscar en el chat','Im Chat suchen','Rechercher dans la discussion','Cerca nella chat','Pesquisar na conversa','Sohbette ara','Пошук у розмові','搜索聊天'],
+['Сообщения','Messages','Mensajes','Nachrichten','Messages','Messaggi','Mensagens','Mesajlar','Повідомлення','消息'],
+['Друзья','Friends','Amigos','Freunde','Amis','Amici','Amigos','Arkadaşlar','Друзі','好友'],
+['Все','All','Todos','Alle','Tous','Tutti','Todos','Tümü','Усі','全部'],
+['Личные','Direct','Privados','Direkt','Privés','Diretti','Diretas','Özel','Особисті','私信'],
+['Группы','Groups','Grupos','Gruppen','Groupes','Gruppi','Grupos','Gruplar','Групи','群组'],
+['Входящие','Incoming','Entrantes','Eingehend','Reçues','Ricevute','Recebidos','Gelen','Вхідні','收到'],
+['Исходящие','Outgoing','Enviadas','Ausgehend','Envoyées','Inviate','Enviados','Gönderilen','Вихідні','已发送'],
+['Добавить в друзья','Add friend','Añadir amigo','Freund hinzufügen','Ajouter un ami','Aggiungi amico','Adicionar amigo','Arkadaş ekle','Додати в друзі','添加好友'],
+['ДОБАВИТЬ В ДРУЗЬЯ','ADD FRIEND','AÑADIR AMIGO','FREUND HINZUFÜGEN','AJOUTER UN AMI','AGGIUNGI AMICO','ADICIONAR AMIGO','ARKADAŞ EKLE','ДОДАТИ В ДРУЗІ','添加好友'],
+['Отправить заявку','Send request','Enviar solicitud','Anfrage senden','Envoyer la demande','Invia richiesta','Enviar pedido','İstek gönder','Надіслати запит','发送请求'],
+['НЕДАВНИЕ СООБЩЕНИЯ','RECENT MESSAGES','MENSAJES RECIENTES','LETZTE NACHRICHTEN','MESSAGES RÉCENTS','MESSAGGI RECENTI','MENSAGENS RECENTES','SON MESAJLAR','НЕДАВНІ ПОВІДОМЛЕННЯ','最近消息'],
+['ТЕКСТОВЫЕ КАНАЛЫ','TEXT CHANNELS','CANALES DE TEXTO','TEXTKANÄLE','SALONS TEXTUELS','CANALI TESTUALI','CANAIS DE TEXTO','METİN KANALLARI','ТЕКСТОВІ КАНАЛИ','文字频道'],
+['ГОЛОСОВЫЕ КАНАЛЫ','VOICE CHANNELS','CANALES DE VOZ','SPRACHKANÄLE','SALONS VOCAUX','CANALI VOCALI','CANAIS DE VOZ','SES KANALLARI','ГОЛОСОВІ КАНАЛИ','语音频道'],
+['ВАШЕ ПРОСТРАНСТВО','YOUR SPACE','TU ESPACIO','DEIN BEREICH','VOTRE ESPACE','IL TUO SPAZIO','SEU ESPAÇO','ALANINIZ','ВАШ ПРОСТІР','您的空间'],
+['Войти','Sign in','Entrar','Anmelden','Connexion','Accedi','Entrar','Giriş yap','Увійти','登录'],
+['Регистрация','Sign up','Registrarse','Registrieren','Inscription','Registrati','Cadastrar','Kaydol','Реєстрація','注册'],
+['Никнейм','Display name','Nombre visible','Anzeigename','Nom affiché','Nome visualizzato','Nome de exibição','Görünen ad','Ім’я','显示名称'],
+['Имя пользователя','Username','Usuario','Benutzername','Nom d’utilisateur','Nome utente','Nome de usuário','Kullanıcı adı','Ім’я користувача','用户名'],
+['Пароль','Password','Contraseña','Passwort','Mot de passe','Password','Senha','Parola','Пароль','密码'],
+['Отправить','Send','Enviar','Senden','Envoyer','Invia','Enviar','Gönder','Надіслати','发送'],
+['Сохранить','Save','Guardar','Speichern','Enregistrer','Salva','Salvar','Kaydet','Зберегти','保存'],
+['Редактировать профиль','Edit profile','Editar perfil','Profil bearbeiten','Modifier le profil','Modifica profilo','Editar perfil','Profili düzenle','Редагувати профіль','编辑资料'],
+['О себе','About me','Sobre mí','Über mich','À propos','Su di me','Sobre mim','Hakkımda','Про себе','关于我'],
+['Учётная запись','Account','Cuenta','Konto','Compte','Account','Conta','Hesap','Обліковий запис','账户'],
+['Пароль и безопасность','Password and security','Contraseña y seguridad','Passwort und Sicherheit','Mot de passe et sécurité','Password e sicurezza','Senha e segurança','Parola ve güvenlik','Пароль і безпека','密码与安全'],
+['Данные и конфиденциальность','Data and privacy','Datos y privacidad','Daten und Datenschutz','Données et confidentialité','Dati e privacy','Dados e privacidade','Veriler ve gizlilik','Дані та конфіденційність','数据与隐私'],
+['Голос и видео','Voice and video','Voz y vídeo','Sprache und Video','Voix et vidéo','Voce e video','Voz e vídeo','Ses ve görüntü','Голос і відео','语音和视频'],
+['Внешний вид','Appearance','Apariencia','Darstellung','Apparence','Aspetto','Aparência','Görünüm','Зовнішній вигляд','外观'],
+['Уведомления','Notifications','Notificaciones','Benachrichtigungen','Notifications','Notifiche','Notificações','Bildirimler','Сповіщення','通知'],
+['Специальные возможности','Accessibility','Accesibilidad','Barrierefreiheit','Accessibilité','Accessibilità','Acessibilidade','Erişilebilirlik','Спеціальні можливості','无障碍'],
+['Язык и время','Language and time','Idioma y hora','Sprache und Uhrzeit','Langue et heure','Lingua e ora','Idioma e hora','Dil ve saat','Мова і час','语言和时间'],
+['Язык интерфейса','Interface language','Idioma de la interfaz','Oberflächensprache','Langue de l’interface','Lingua dell’interfaccia','Idioma da interface','Arayüz dili','Мова інтерфейсу','界面语言'],
+['Формат времени','Time format','Formato de hora','Zeitformat','Format de l’heure','Formato ora','Formato de hora','Saat biçimi','Формат часу','时间格式'],
+['24 часа','24-hour','24 horas','24 Stunden','24 heures','24 ore','24 horas','24 saat','24 години','24小时'],
+['12 часов','12-hour','12 horas','12 Stunden','12 heures','12 ore','12 horas','12 saat','12 годин','12小时'],
+['Микрофон','Microphone','Micrófono','Mikrofon','Microphone','Microfono','Microfone','Mikrofon','Мікрофон','麦克风'],
+['Динамик','Speaker','Altavoz','Lautsprecher','Haut-parleur','Altoparlante','Alto-falante','Hoparlör','Динамік','扬声器'],
+['Камера','Camera','Cámara','Kamera','Caméra','Fotocamera','Câmera','Kamera','Камера','摄像头'],
+['По умолчанию','Default','Predeterminado','Standard','Par défaut','Predefinito','Padrão','Varsayılan','Типово','默认'],
+['Проверить микрофон','Test microphone','Probar micrófono','Mikrofon testen','Tester le micro','Prova microfono','Testar microfone','Mikrofonu test et','Перевірити мікрофон','测试麦克风'],
+['Проверить камеру','Test camera','Probar cámara','Kamera testen','Tester la caméra','Prova fotocamera','Testar câmera','Kamerayı test et','Перевірити камеру','测试摄像头'],
+['Удалить чат','Delete chat','Eliminar chat','Chat löschen','Supprimer le chat','Elimina chat','Excluir conversa','Sohbeti sil','Видалити чат','删除聊天'],
+['Новый чат','New chat','Nuevo chat','Neuer Chat','Nouvelle discussion','Nuova chat','Nova conversa','Yeni sohbet','Новий чат','新聊天'],
+['Назад','Back','Atrás','Zurück','Retour','Indietro','Voltar','Geri','Назад','返回'],
+['Закрыть','Close','Cerrar','Schließen','Fermer','Chiudi','Fechar','Kapat','Закрити','关闭'],
+['Настройки','Settings','Ajustes','Einstellungen','Paramètres','Impostazioni','Configurações','Ayarlar','Налаштування','设置'],
+['Напишите сообщение...','Write a message...','Escribe un mensaje...','Nachricht schreiben...','Écrire un message...','Scrivi un messaggio...','Escreva uma mensagem...','Mesaj yazın...','Напишіть повідомлення...','输入消息...'],
+['Поиск в этой переписке','Search this chat','Buscar en este chat','Diesen Chat durchsuchen','Rechercher dans ce chat','Cerca in questa chat','Pesquisar nesta conversa','Bu sohbette ara','Пошук у цій розмові','搜索此聊天'],
+['Поиск сообщений','Search messages','Buscar mensajes','Nachrichten suchen','Rechercher des messages','Cerca messaggi','Pesquisar mensagens','Mesaj ara','Пошук повідомлень','搜索消息'],
+['Новая электронная почта','New email','Nuevo correo','Neue E-Mail','Nouvel e-mail','Nuova email','Novo e-mail','Yeni e-posta','Нова електронна пошта','新邮箱'],
+['Изменить почту','Change email','Cambiar correo','E-Mail ändern','Changer l’e-mail','Cambia email','Alterar e-mail','E-postayı değiştir','Змінити пошту','更改邮箱'],
+['Размер текста сообщений','Message text size','Tamaño del texto','Nachrichtentextgröße','Taille du texte','Dimensione testo','Tamanho do texto','Mesaj yazı boyutu','Розмір тексту повідомлень','消息文字大小'],
+['Компактные сообщения','Compact messages','Mensajes compactos','Kompakte Nachrichten','Messages compacts','Messaggi compatti','Mensagens compactas','Kompakt mesajlar','Компактні повідомлення','紧凑消息'],
+['Выйти из аккаунта','Sign out','Cerrar sesión','Abmelden','Déconnexion','Esci','Sair','Çıkış yap','Вийти з облікового запису','退出账户']
+  ];
+  const dictionary=new Map(rows.map(row=>[row[0],row])); let language='ru';try{const saved=localStorage.getItem('vste-language');if(codes.includes(saved))language=saved;}catch(_){}
+  const nodes=[],attrs=[];const excluded='#messages,#room-list,#friends-list,#blocked-list,#profile-name,#chat-title,#chat-subtitle,#user-card-dialog,#toast';
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);let node;while((node=walker.nextNode())){if(node.parentElement?.closest(excluded))continue;const original=node.nodeValue,trimmed=original.trim();if(dictionary.has(trimmed))nodes.push({node,original,trimmed});}
+  for(const el of document.querySelectorAll('[placeholder],[title],[aria-label]')){if(el.closest(excluded))continue;for(const name of ['placeholder','title','aria-label']){const original=el.getAttribute(name);if(dictionary.has(original))attrs.push({el,name,original});}}
+  function t(text){const row=dictionary.get(text);return row ? row[codes.indexOf(language)] : text;}
+  function apply(){document.documentElement.lang=language;document.title=t('Точка — пространство для общения');for(const item of nodes)if(item.node.isConnected)item.node.nodeValue=item.original.replace(item.trimmed,t(item.trimmed));for(const item of attrs)if(item.el.isConnected)item.el.setAttribute(item.name,t(item.original));for(const [id,ru] of [['account','Учётная запись'],['security','Пароль и безопасность'],['privacy','Данные и конфиденциальность'],['voice','Голос и видео'],['appearance','Внешний вид'],['notifications','Уведомления'],['accessibility','Специальные возможности'],['time','Язык и время']]){const b=document.querySelector(`[data-settings-tab="${id}"]`);if(b){if(!b.dataset.icon)b.dataset.icon=b.textContent.trim().split(/\s/)[0];b.textContent=b.dataset.icon+'  '+t(ru);}}for(const sel of document.querySelectorAll('#auth-language,#language-select'))sel.value=language;document.dispatchEvent(new CustomEvent('vste-language-changed',{detail:{language}}));}
+  for(const select of document.querySelectorAll('#auth-language,#language-select')){for(const [code,label] of Object.entries(languages))select.add(new Option(label,code));select.addEventListener('change',()=>setLanguage(select.value));}
+  function setLanguage(code){if(!codes.includes(code))return;language=code;try{localStorage.setItem('vste-language',code)}catch(_){}apply();}
+  window.VsteI18n={t,setLanguage,getLanguage:()=>language,languages};apply();
+})();
