@@ -237,7 +237,7 @@ async function loadRooms() {
 }
 // Личные отметки прочтения: старые проекты без RPC продолжают открывать чаты.
 let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null;
-function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;}
+function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;$('#jump-latest-messages').classList.add('hidden');}
 function unreadFor(id){return unreadCounts.get(id) || 0;}
 function unreadLabel(count){return count>=100?'99+':String(count);}
 async function refreshUnreadCounts(){
@@ -245,7 +245,7 @@ async function refreshUnreadCounts(){
  const {data,error}=await client.rpc('list_my_unread_counts');if(user?.id!==uid || mediaCacheEpoch!==epoch || version!==unreadVersion || generation!==unreadGeneration)return;
  if(error){if(!['PGRST202','42883'].includes(error.code))console.warn('Не удалось обновить непрочитанные сообщения:',error);return;}
  const validRooms=new Set(rooms.map(r=>r.id)),next=new Map();for(const row of Array.isArray(data)?data:[]){const n=Number(row.count);if(validRooms.has(row.room_id) && Number.isInteger(n) && n>0)next.set(row.room_id,Math.min(n,100));}
- if(next.size!==unreadCounts.size || [...next].some(([id,count])=>unreadCounts.get(id)!==count)){unreadCounts=next;renderRooms();}
+ if(next.size!==unreadCounts.size || [...next].some(([id,count])=>unreadCounts.get(id)!==count)){unreadCounts=next;renderRooms();updateJumpLatest();}
 }
 function readableAtBottom(roomId){const box=$('#messages');return !!user && activeRoom?.id===roomId && unreadDisplayedRoom===roomId && !document.hidden && !$('#chat').classList.contains('hidden') && !(window.matchMedia('(max-width:700px)').matches && !$('#app').classList.contains('chat-open')) && box.scrollHeight-box.scrollTop-box.clientHeight<120;}
 function queueReadMark(roomId){
@@ -258,8 +258,16 @@ function queueReadMark(roomId){
   unreadMarked.set(roomId,token.messageId);refreshUnreadCounts().catch(console.error);token.succeeded=true;
  }).catch(console.error).finally(()=>{if(unreadInFlight.get(roomId)!==token)return;unreadInFlight.delete(roomId);if(token.succeeded && user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && currentMessages[currentMessages.length-1]?.id!==token.messageId)queueReadMark(roomId);});
 }
-function onUnreadMessagesRendered(roomId){unreadDisplayedRoom=roomId;queueReadMark(roomId);}
-$('#messages').addEventListener('scroll',()=>{if(activeRoom)queueReadMark(activeRoom.id);},{passive:true});
+function updateJumpLatest(){
+ const button=$('#jump-latest-messages'),box=$('#messages'),roomId=activeRoom?.id;
+ const show=!!roomId && unreadDisplayedRoom===roomId && box.scrollHeight-box.scrollTop-box.clientHeight>=120;
+ button.classList.toggle('hidden',!show);const count=roomId ? unreadFor(roomId) : 0;
+ button.textContent=count ? `Непрочитанные: ${unreadLabel(count)} ↓` : 'К последним сообщениям ↓';
+ button.setAttribute('aria-label',count ? `Перейти к последним сообщениям, непрочитанных: ${count>=100?'более 99':count}` : 'Перейти к последним сообщениям');
+}
+function onUnreadMessagesRendered(roomId){unreadDisplayedRoom=roomId;updateJumpLatest();queueReadMark(roomId);}
+$('#messages').addEventListener('scroll',()=>{updateJumpLatest();if(activeRoom)queueReadMark(activeRoom.id);},{passive:true});
+$('#jump-latest-messages').addEventListener('click',()=>{const roomId=activeRoom?.id;if(!roomId || unreadDisplayedRoom!==roomId)return;const box=$('#messages');box.scrollTop=box.scrollHeight;updateJumpLatest();queueReadMark(roomId);});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden && user && activeRoom)loadMessages(activeRoom.id).catch(console.error);});
 function renderRailChannels() {
   const servers = $('#rail-communities'); servers.classList.toggle('hidden', !communities.length);
@@ -458,7 +466,7 @@ function updateChatHeader() {
 }
 async function openRoom(id) {
   if (!rooms.some(r=>r.id===id)) return;
-  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; const restored=composerDrafts.get(id) || readSavedDraft(user?.id,id);if(restored)composerDrafts.set(id,restored);$('#message-input').value=restored?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; $('#jump-latest-messages').classList.add('hidden'); const restored=composerDrafts.get(id) || readSavedDraft(user?.id,id);if(restored)composerDrafts.set(id,restored);$('#message-input').value=restored?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
