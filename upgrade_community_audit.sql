@@ -3,7 +3,7 @@ begin;
 alter table public.community_moderation_log drop constraint if exists community_moderation_log_action_check;
 alter table public.community_moderation_log add constraint community_moderation_log_action_check check(action in (
  'ban','unban','member_join','member_leave','admin_grant','admin_revoke',
- 'role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','text_edit','voice_create','voice_delete','voice_edit','invite_create','invite_revoke','settings_update','category_create','category_edit','category_delete','category_move','pin_add','pin_remove'
+ 'role_create','role_delete','role_edit','role_permissions','role_assign','role_unassign','text_create','text_delete','text_edit','voice_create','voice_delete','voice_edit','invite_create','invite_revoke','settings_update','category_create','category_edit','category_delete','category_move','pin_add','pin_remove','message_delete'
 ));
 create index if not exists community_moderation_log_recent_idx on public.community_moderation_log(community_id,created_at desc,id desc);
 -- События фиксируются в той же транзакции, что и исходная операция. Исторические действия не восстанавливаются.
@@ -26,6 +26,8 @@ begin
   else
    if (to_jsonb(new)->'can_moderate') is distinct from (to_jsonb(old)->'can_moderate') then
     v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_moderate')::boolean then ' — модерация включена' else ' — модерация отключена' end;
+   elsif (to_jsonb(new)->'can_manage_messages') is distinct from (to_jsonb(old)->'can_manage_messages') then
+    v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_manage_messages')::boolean then ' — управление сообщениями включено' else ' — управление сообщениями отключено' end;
    elsif (to_jsonb(new)->'can_manage_invites') is distinct from (to_jsonb(old)->'can_manage_invites') then
     v_community:=new.community_id;v_action:='role_permissions';v_detail:=new.name || case when (to_jsonb(new)->>'can_manage_invites')::boolean then ' — управление приглашениями включено' else ' — управление приглашениями отключено' end;
    elsif (to_jsonb(new)->'can_manage_channels') is distinct from (to_jsonb(old)->'can_manage_channels') then
