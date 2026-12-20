@@ -239,11 +239,11 @@ async function loadReactionRows(messages) {
 function clearReply() { replyMessage = null; $('#reply-bar').classList.add('hidden'); $('#reply-label').textContent = ''; }
 async function loadMessages(roomId) {
   const version = ++messageLoadVersion;
-  let result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,reply_to,edited_at,profiles(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
+  let result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,reply_to,edited_at,profiles!sender_id(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
   let features = true;
   if (result.error && ['42703','PGRST204'].includes(result.error.code)) {
     features = false;
-    result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
+    result = await client.from('messages').select('id,content,sender_id,created_at,file_path,file_name,file_type,profiles!sender_id(nickname,avatar_color,avatar_path)').eq('room_id', roomId).order('created_at', {ascending:true});
   }
   if (result.error) throw result.error;
   const data = result.data;
