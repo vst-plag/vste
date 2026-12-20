@@ -111,7 +111,7 @@ function subscribe() {
   if (realtime) client.removeChannel(realtime);
   realtime = client.channel('messenger-updates-' + user.id)
     .on('postgres_changes', {event:'INSERT', schema:'public', table:'messages'}, payload => {
-      scheduleRefresh();
+      maybeNotifyMessage(payload.new); scheduleRefresh();
       if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail);
     })
     .on('postgres_changes', {event:'UPDATE', schema:'public', table:'messages'}, payload => { if (activeRoom && payload.new.room_id === activeRoom.id) loadMessages(activeRoom.id).catch(fail); scheduleRefresh(); })
@@ -1185,7 +1185,7 @@ function stopRinging() {
   ringNodes.clear();
 }
 function startRinging(mode) {
-  stopRinging(); ringMode = mode;
+  stopRinging(); if (typeof appPreferences !== 'undefined' && !(mode === 'incoming' ? appPreferences.incomingSound : appPreferences.outgoingSound)) return; ringMode = mode;
   const context = ensureSoundContext(); if (!context) return;
   const generation = ringGeneration;
   if (context.state === 'suspended') context.resume().catch(() => {});
@@ -1368,6 +1368,25 @@ window.visualViewport?.addEventListener('resize', positionDockedCall);
 if (window.ResizeObserver) new ResizeObserver(positionDockedCall).observe($('#call-stage'));
 
 // Групповые звонки: mesh WebRTC для групп с максимум четырьмя участниками.
+// Параметры интерфейса и уведомлений сохраняются только на устройстве.
+const defaultAppPreferences={messageSize:13,compact:false,showTime:true,reduceMotion:false,incomingSound:true,outgoingSound:true,messageNotifications:false};
+let appPreferences={...defaultAppPreferences};
+try {const stored=JSON.parse(localStorage.getItem('vste-app-preferences')||'{}');for(const key of ['compact','showTime','reduceMotion','incomingSound','outgoingSound','messageNotifications'])if(typeof stored[key]==='boolean')appPreferences[key]=stored[key];if(Number.isFinite(stored.messageSize))appPreferences.messageSize=Math.max(12,Math.min(20,Math.round(stored.messageSize)));}catch(_){}
+function saveAppPreferences(){try{localStorage.setItem('vste-app-preferences',JSON.stringify(appPreferences));}catch(_){}}
+function applyAppPreferences(){document.documentElement.style.setProperty('--message-font-size',`${appPreferences.messageSize}px`);document.body.classList.toggle('compact-messages',appPreferences.compact);document.body.classList.toggle('hide-message-time',!appPreferences.showTime);document.body.classList.toggle('reduce-motion',appPreferences.reduceMotion);$('#message-size').value=appPreferences.messageSize;$('#message-size-value').textContent=appPreferences.messageSize+' px';for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).checked=appPreferences[key];}
+$('#message-size').addEventListener('input',()=>{appPreferences.messageSize=Number($('#message-size').value);applyAppPreferences();saveAppPreferences();});
+for(const [id,key] of [['#compact-messages','compact'],['#show-message-time','showTime'],['#reduce-motion','reduceMotion'],['#incoming-sound','incomingSound'],['#outgoing-sound','outgoingSound'],['#message-notifications','messageNotifications']])$(id).addEventListener('change',()=>{appPreferences[key]=$(id).checked;if(key==='messageNotifications' && appPreferences[key] && (!window.Notification || Notification.permission!=='granted')) {appPreferences[key]=false;notify('Сначала разрешите уведомления браузера.');}if((key==='incomingSound' && ringMode==='incoming' && !appPreferences[key])||(key==='outgoingSound' && ringMode==='outgoing' && !appPreferences[key]))stopRinging();applyAppPreferences();saveAppPreferences();});
+$('#reset-appearance').addEventListener('click',()=>{for(const key of ['messageSize','compact','showTime','reduceMotion'])appPreferences[key]=defaultAppPreferences[key];applyAppPreferences();saveAppPreferences();});
+document.querySelectorAll('.close-settings').forEach(b=>b.addEventListener('click',()=>$('#profile-dialog').close()));
+function updateNotificationPermission(){const permission=window.Notification?.permission;$('#notification-permission').textContent=!window.Notification?'Браузер не поддерживает уведомления.':permission==='granted'?'Уведомления разрешены.':permission==='denied'?'Уведомления заблокированы в настройках браузера.':'Разрешение ещё не запрошено.';$('#request-notifications').disabled=!window.Notification || permission==='granted' || permission==='denied';}
+$('#request-notifications').addEventListener('click',async()=>{if(!window.Notification)return;try{const result=await Notification.requestPermission();if(result==='granted'){appPreferences.messageNotifications=true;saveAppPreferences();applyAppPreferences();}updateNotificationPermission();}catch(error){fail(error);}});
+const recentNotifiedMessages=new Set();
+function maybeNotifyMessage(message){if(!appPreferences.messageNotifications || !document.hidden || !window.Notification || Notification.permission!=='granted' || !user || !message?.id || message.sender_id===user.id || !rooms.some(r=>r.id===message.room_id) || recentNotifiedMessages.has(message.id))return;recentNotifiedMessages.add(message.id);if(recentNotifiedMessages.size>200)recentNotifiedMessages.delete(recentNotifiedMessages.values().next().value);try{const alert=new Notification('Точка',{body:'Новое сообщение',tag:`message-${message.id}`});alert.onclick=()=>{window.focus();alert.close();};}catch(error){console.warn('Уведомление не показано',error);}}
+applyAppPreferences();
+let cameraTestStream=null,cameraTestVersion=0;
+function stopCameraTest(){++cameraTestVersion;cameraTestStream?.getTracks().forEach(t=>t.stop());cameraTestStream=null;$('#camera-preview').srcObject=null;$('#camera-preview').classList.add('hidden');$('#camera-test').textContent='Проверить камеру';}
+$('#camera-test').addEventListener('click',async()=>{if(cameraTestStream){stopCameraTest();return;}if(!navigator.mediaDevices?.getUserMedia)return notify('Для проверки камеры откройте сайт по HTTPS.');const version=++cameraTestVersion;$('#camera-test').disabled=true;try{const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:callMediaConstraints(true).video});if(version!==cameraTestVersion || !$('#profile-dialog').open || $('#voice-settings').classList.contains('hidden')){stream.getTracks().forEach(t=>t.stop());return;}cameraTestStream=stream;$('#camera-preview').srcObject=stream;$('#camera-preview').classList.remove('hidden');$('#camera-test').textContent='Остановить камеру';$('#camera-status').textContent='Изображение видно только вам и не записывается.';await listVoiceDevices();}catch(error){if(version===cameraTestVersion){stopCameraTest();fail(error);}}finally{$('#camera-test').disabled=false;}});
+
 // Профили и локальные настройки устройств (без передачи deviceId на сервер).
 let voiceSettings = {input:'',output:'',camera:'',volume:100,noise:true,echo:true,gain:true};
 try { const saved=JSON.parse(localStorage.getItem('vste-voice-settings') || '{}'); for (const key of ['input','output','camera']) if (typeof saved[key]==='string' && saved[key].length<512) voiceSettings[key]=saved[key]; for (const key of ['noise','echo','gain']) if (typeof saved[key]==='boolean') voiceSettings[key]=saved[key]; if (Number.isFinite(saved.volume)) voiceSettings.volume=Math.max(0,Math.min(100,saved.volume)); } catch (_) {}
@@ -1389,12 +1408,12 @@ async function listVoiceDevices() {
   const output=$('#voice-output'); output.disabled=typeof HTMLMediaElement.prototype.setSinkId!=='function';
   $('#voice-output-hint').textContent=output.disabled?'Выбор динамика не поддерживается этим браузером; используется системное устройство.':'Для выбора динамика браузер может запросить разрешение.';
 }
-function showSettingsTab(tab) { const isVoice=tab==='voice'; $('#profile-form').classList.toggle('hidden',isVoice); $('#voice-settings').classList.toggle('hidden',!isVoice); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (isVoice) listVoiceDevices().catch(console.warn); else stopMicTest(); }
+function showSettingsTab(tab) { for (const [name,selector] of [['profile','#profile-form'],['voice','#voice-settings'],['appearance','#appearance-settings'],['notifications','#notification-settings']]) $(selector).classList.toggle('hidden',tab!==name); document.querySelectorAll('[data-settings-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.settingsTab===tab);b.setAttribute('aria-pressed',String(b.dataset.settingsTab===tab));}); if (tab==='voice') listVoiceDevices().catch(console.warn); else {stopMicTest();stopCameraTest();} if(tab==='notifications') updateNotificationPermission(); }
 $('#settings-open').addEventListener('click',()=>openSettings().catch(fail));
 document.querySelectorAll('[data-settings-tab]').forEach(b=>b.addEventListener('click',()=>showSettingsTab(b.dataset.settingsTab)));
 $('#close-voice-settings').addEventListener('click',()=>$('#profile-dialog').close());
-$('#profile-dialog').addEventListener('close',stopMicTest);
-for (const [selector,key] of [['#voice-input','input'],['#voice-output','output'],['#voice-camera','camera']]) $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).value;saveVoiceSettings();if(key==='input')stopMicTest();if(key==='output')refreshAudioOutputs();});
+$('#profile-dialog').addEventListener('close',()=>{stopMicTest();stopCameraTest();});
+for (const [selector,key] of [['#voice-input','input'],['#voice-output','output'],['#voice-camera','camera']]) $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).value;saveVoiceSettings();if(key==='input')stopMicTest();if(key==='camera')stopCameraTest();if(key==='output')refreshAudioOutputs();});
 for (const [selector,key] of [['#voice-noise','noise'],['#voice-echo','echo'],['#voice-gain','gain']]) { $(selector).checked=voiceSettings[key]; $(selector).addEventListener('change',()=>{voiceSettings[key]=$(selector).checked;saveVoiceSettings();stopMicTest();}); }
 $('#voice-volume').value=voiceSettings.volume; $('#voice-volume-value').textContent=voiceSettings.volume+'%';
 $('#voice-volume').addEventListener('input',()=>{voiceSettings.volume=Number($('#voice-volume').value);$('#voice-volume-value').textContent=voiceSettings.volume+'%';saveVoiceSettings();refreshAudioOutputs();});
