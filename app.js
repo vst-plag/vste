@@ -116,6 +116,7 @@ async function init() {
   } catch (error) { showAuth(); fail(error); }
 }
 async function startSession(currentUser) {
+  if (user && user.id !== currentUser.id) { composerDrafts.clear(); $('#message-input').value=''; resizeComposer(); }
   user = currentUser;loadCollapsedCommunityCategories(currentUser.id);
   const {data, error} = await client.from('profiles').select('*').eq('id', user.id).single();
   if (error) throw error;
@@ -161,6 +162,7 @@ function resetSession() {
   $('#history-search-query').value='';$('#history-search-results').replaceChildren();
   $('#community-pins-list').replaceChildren();
   $('#community-invite-link').value='';
+  composerDrafts.clear(); $('#message-input').value=''; resizeComposer();
   mediaCacheEpoch++; collapsedCommunityCategories.clear(); channelDetailsByCommunity.clear();channelDetailsInFlight.clear();voiceDetailsByCommunity.clear();voiceDetailsInFlight.clear(); avatarCache.clear(); avatarInFlight.clear(); bannerCache.clear(); bannerInFlight.clear(); attachmentCache.clear(); attachmentInFlight.clear(); lastMessageRender = null; lastMessageContentKey = null; pendingReactions.clear(); clearAvatarPreview(); clearReply(); currentMessages = []; messageFeaturesAvailable = false; ++messageLoadVersion; voiceRosterCache.clear(); communities = []; selectedCommunityId = null; communityAvailable = false;
   realtime = null; user = null; profile = null; rooms = []; activeRoom = null; ++loadVersion; syncCommunitySide(null);
   $('#app').classList.remove('chat-open'); $('#chat').classList.add('hidden'); $('#empty-state').classList.remove('hidden'); showAuth();
@@ -427,7 +429,8 @@ function updateChatHeader() {
   $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
 }
 async function openRoom(id) {
-  if (activeRoom?.id !== id) { if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (!rooms.some(r=>r.id===id)) return;
+  if (activeRoom?.id !== id) { $('#message-input').value=composerDrafts.get(id)?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -843,10 +846,23 @@ $('#history-search-results').addEventListener('click',async e=>{const context=hi
 
 
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });
+// Черновики живут только в памяти текущей вкладки и не передаются на сервер до отправки.
+const composerDrafts = new Map();
+function resizeComposer(){const input=$('#message-input');input.style.height='auto';input.style.height=Math.min(input.scrollHeight,160)+'px';}
+$('#message-input').addEventListener('input',()=>{if(!user || !activeRoom)return;const text=$('#message-input').value;if(text)composerDrafts.set(activeRoom.id,{text});else composerDrafts.delete(activeRoom.id);resizeComposer();});
+$('#message-input').addEventListener('keydown',e=>{if(e.key!=='Enter' || e.shiftKey || e.isComposing || e.keyCode===229)return;e.preventDefault();const form=$('#message-form'),button=form.querySelector('button[type="submit"]');if(!button.disabled && !form.classList.contains('hidden'))form.requestSubmit(button);});
 $('#message-form').addEventListener('submit', async e => {
-  e.preventDefault(); const input = $('#message-input'), content = input.value.trim(), roomId = activeRoom?.id; if (!content || !roomId) return;
-  const button = e.submitter; setBusy(button, true);
-  try { const payload = {room_id:roomId,sender_id:user.id,content}; if (replyMessage?.roomId === roomId) payload.reply_to = replyMessage.id; const {error} = await client.from('messages').insert(payload); if (error) throw error; if (input.value.trim() === content) input.value = ''; if (replyMessage?.roomId === roomId) clearReply(); await Promise.all([loadMessages(roomId), loadRooms()]); if (activeRoom?.id === roomId) $('#messages').scrollTop = $('#messages').scrollHeight; } catch (error) { fail(error); } finally { setBusy(button, false); input.focus(); }
+  e.preventDefault();const input=$('#message-input'),raw=input.value,content=raw.trim(),roomId=activeRoom?.id,uid=user?.id,epoch=mediaCacheEpoch,button=e.submitter || $('#message-form').querySelector('button[type="submit"]');if(!content || !roomId || !uid || !button || button.disabled || $('#message-form').classList.contains('hidden'))return;
+  let draft=composerDrafts.get(roomId);if(!draft || draft.text!==raw){draft={text:raw};composerDrafts.set(roomId,draft);}const reply=replyMessage?.roomId===roomId ? replyMessage : null;setBusy(button,true);
+  try {
+    const payload={room_id:roomId,sender_id:uid,content};if(reply)payload.reply_to=reply.id;
+    const {error}=await client.from('messages').insert(payload);if(error)throw error;
+    if(user?.id!==uid || mediaCacheEpoch!==epoch)return;
+    if(composerDrafts.get(roomId)===draft){composerDrafts.delete(roomId);if(activeRoom?.id===roomId && input.value===raw){input.value='';resizeComposer();}}
+    if(reply && replyMessage===reply && activeRoom?.id===roomId)clearReply();
+    await Promise.all([activeRoom?.id===roomId ? loadMessages(roomId) : Promise.resolve(),loadRooms()]).catch(console.error);
+    if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)$('#messages').scrollTop=$('#messages').scrollHeight;
+  } catch(error){if(user?.id===uid && mediaCacheEpoch===epoch)fail(error);}finally{setBusy(button,false);if(user?.id===uid && mediaCacheEpoch===epoch && activeRoom?.id===roomId)input.focus();}
 });
 $('#load-older-messages').addEventListener('click',async()=>{
  const button=$('#load-older-messages'),roomId=activeRoom?.id;if(!roomId || button.disabled)return;
