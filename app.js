@@ -442,7 +442,6 @@ $('#auth-form').addEventListener('submit', async e => {
 });
 $('#logout').addEventListener('click', async () => { const {error} = await client.auth.signOut(); if (error) fail(error); });
 $('#new-room').addEventListener('click', openDialog); $('#empty-create').addEventListener('click', openDialog);
-$('#rail-create').addEventListener('click', () => { openDialog(); if (filter !== 'all') { $('#room-type').value = filter; updateRoomType(); } });
 $('#close-dialog').addEventListener('click', () => $('#room-dialog').close());
 $('#room-type').addEventListener('change', updateRoomType);
 $('#user-search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => findUsers().catch(fail), 250); });
