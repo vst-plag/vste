@@ -52,6 +52,7 @@ const formatTime = (date) => {
   return d.toDateString() === now.toDateString() ? d.toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'}) : d.toLocaleDateString('ru-RU', {day:'2-digit', month:'2-digit'});
 };
 let communities = [], selectedCommunityId = null, communityAvailable = false, communityDialogMode = 'community';
+let friends = [], friendsAvailable = false, friendsViewOpen = false, friendsTab = 'friends', friendsVersion = 0, friendsChannel = null, friendsRefreshTimer = null;
 const pendingReactions = new Map();
 let currentMessages = [], replyMessage = null, messageLoadVersion = 0, lastMessageRender = null, lastMessageContentKey = null, messageFeaturesAvailable = false, reactionChannel = null, voiceRosterCache = new Map(), voiceRosterLoading = false;
 let client, user, profile, rooms = [], activeRoom = null, filter = 'all', authMode = 'login', selectedUsers = [], realtime, refreshTimer, searchTimer, toastTimer, loadVersion = 0, roomRefreshInterval;
@@ -84,14 +85,17 @@ async function startSession(currentUser) {
   profile = data; applyProfile();
   const sessionProfile = profile;
   resolveAvatar(sessionProfile).then(() => { if (profile === sessionProfile && user?.id === currentUser.id) applyProfile(); }).catch(console.error);
-  showApp(); updatePresence(); await loadRooms(); subscribe(); subscribeCalls();
+  showApp(); updatePresence(); await Promise.all([loadRooms(),loadFriends().catch(console.error)]); subscribe(); subscribeCalls();
   if (pendingCommunityInvite) await acceptCommunityInvite();
-  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) { loadRooms().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
+  else if (user && !activeRoom) openFriendsView('friends');
+  clearInterval(roomRefreshInterval); roomRefreshInterval = setInterval(() => { if (user && !document.hidden) { loadRooms().catch(console.error); loadFriends().catch(console.error); if (activeRoom) loadMessages(activeRoom.id).catch(console.error); } }, 15000);
 }
 function resetSession() {
   finishCall(false); finishGroupCall(false); if (callChannel && client) client.removeChannel(callChannel); callChannel = null;
   if (realtime && client) client.removeChannel(realtime);
   if (reactionChannel && client) client.removeChannel(reactionChannel); reactionChannel = null;
+  if (friendsChannel && client) client.removeChannel(friendsChannel); friendsChannel = null; clearTimeout(friendsRefreshTimer);
+  friends = []; friendsAvailable = false; friendsViewOpen = false; friendsTab = 'friends'; ++friendsVersion; $('#friends-view').classList.add('hidden');
   clearInterval(roomRefreshInterval);
   if ($('#profile-dialog').open) $('#profile-dialog').close();
   document.documentElement.style.removeProperty('--accent');
@@ -177,8 +181,9 @@ function renderRooms() {
   renderRailChannels();
   document.querySelectorAll('[data-rail-filter]').forEach(b => { const active = !selectedCommunityId && b.dataset.railFilter === filter; b.classList.toggle('active', active); b.setAttribute('aria-pressed', String(active)); });
   const community = communities.find(c => c.id === selectedCommunityId);
+  $('#friends-open').classList.toggle('active',friendsViewOpen && !community);
   $('#community-panel').classList.toggle('hidden', !community);
-  for (const selector of ['.sidebar-search', '.sidebar-header', '#filters', '.list-heading', '#room-list']) $(selector).classList.toggle('hidden', !!community);
+  for (const selector of ['.sidebar-search', '.sidebar-header', '#friends-open', '#filters', '.list-heading', '#room-list']) $(selector).classList.toggle('hidden', !!community);
   if (community) {
     $('#community-name').textContent = community.name;
     $('#community-description').textContent = community.description || ''; $('#community-description').classList.toggle('hidden', !community.description);
@@ -247,6 +252,7 @@ async function openRoom(id) {
   if (activeRoom?.id !== id) clearReply();
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
+  friendsViewOpen = false; $('#friends-view').classList.add('hidden');
   lastMessageRender = null; lastMessageContentKey = null; updateChatHeader(); renderRooms(); $('#empty-state').classList.add('hidden'); $('#chat').classList.remove('hidden'); $('#app').classList.add('chat-open');
   syncCallDock();
   $('#messages').innerHTML = '<div class="list-empty">Загрузка сообщений...</div>';
@@ -416,12 +422,13 @@ async function findUsers() {
   if (!query) { $('#user-results').innerHTML = ''; return; }
   const data = await searchProfiles(query);
   if ($('#user-search').value.trim() !== query) return;
-  const available = data.filter(p => !selectedUsers.some(s => s.id === p.id));
-  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${avatarColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : '<div class="list-empty">Пользователи не найдены</div>';
+  const direct = $('#room-type').value === 'direct';
+  const available = data.filter(p => !selectedUsers.some(s => s.id === p.id) && (!direct || friends.some(f => f.id === p.id && f.status === 'friend')));
+  $('#user-results').innerHTML = available.length ? available.map(p => `<button type="button" class="user-option" data-id="${p.id}" data-name="${escapeHTML(p.nickname)}"><span class="avatar" style="background:${avatarColor(p.avatar_color)}">${avatarContents(p, p.nickname)}</span><span class="user-option-text">${escapeHTML(p.nickname)}<small>${escapeHTML(p.username ? '@' + p.username : 'Без username')}</small></span></button>`).join('') : `<div class="list-empty">${direct ? 'Друг не найден. Сначала отправьте заявку в друзья.' : 'Пользователи не найдены'}</div>`;
 }
 function renderSelected() { $('#selected-users').innerHTML = selectedUsers.map(p => `<button type="button" class="selected-chip" data-id="${p.id}">${escapeHTML(p.nickname)} ×</button>`).join(''); }
 function openDialog() { selectedUsers = []; renderSelected(); $('#room-form').reset(); $('#user-results').innerHTML = ''; updateRoomType(); $('#room-dialog').showModal(); }
-function updateRoomType() { const direct = $('#room-type').value === 'direct'; $('#room-name-label').classList.toggle('hidden', direct); $('#room-name').required = !direct; $('#modal-hint').textContent = direct ? 'Выберите одного собеседника. Пользователи должны предварительно зарегистрироваться.' : 'Выберите участников из зарегистрированных пользователей. Добавить их можно при создании.'; if (direct && selectedUsers.length > 1) selectedUsers = selectedUsers.slice(0,1); renderSelected(); }
+function updateRoomType() { const direct = $('#room-type').value === 'direct'; $('#room-name-label').classList.toggle('hidden', direct); $('#room-name').required = !direct; $('#modal-hint').textContent = direct ? 'Выберите друга. Новые личные чаты доступны только после принятия заявки.' : 'Выберите участников из зарегистрированных пользователей. Добавить их можно при создании.'; if (direct) selectedUsers = selectedUsers.filter(p => friends.some(f => f.id === p.id && f.status === 'friend')).slice(0,1); renderSelected(); }
 
 document.querySelectorAll('[data-auth]').forEach(button => button.addEventListener('click', () => {
   authMode = button.dataset.auth; document.querySelectorAll('[data-auth]').forEach(b => b.classList.toggle('active', b === button));
@@ -448,8 +455,110 @@ $('#user-search').addEventListener('input', () => { clearTimeout(searchTimer); s
 $('#user-results').addEventListener('click', e => { const button = e.target.closest('[data-id]'); if (!button) return; if ($('#room-type').value === 'direct') selectedUsers = []; selectedUsers.push({id:button.dataset.id,nickname:button.dataset.name}); renderSelected(); $('#user-search').value = ''; $('#user-results').innerHTML = ''; });
 $('#selected-users').addEventListener('click', e => { const button = e.target.closest('[data-id]'); if (!button) return; selectedUsers = selectedUsers.filter(p => p.id !== button.dataset.id); renderSelected(); });
 $('#room-form').addEventListener('submit', async e => {
-  e.preventDefault(); const button = e.submitter; setBusy(button, true);
+  e.preventDefault(); const button = e.submitter;
+  if ($('#room-type').value === 'direct' && (!friendsAvailable || selectedUsers.length !== 1 || !friends.some(f => f.id === selectedUsers[0].id && f.status === 'friend'))) return notify(friendsAvailable ? 'Для нового личного чата выберите друга.' : 'Сначала обновите базу через setup_all.sql.');
+  setBusy(button, true);
   try { const {data, error} = await client.rpc('create_room', {p_type:$('#room-type').value,p_name:$('#room-name').value.trim(),p_members:selectedUsers.map(p => p.id)}); if (error) throw error; $('#room-dialog').close(); await loadRooms(); await openRoom(data); } catch (error) { fail(error); } finally { setBusy(button, false); }
+});
+// Друзья: состояние хранится на сервере, без публичного доступа к чужим заявкам.
+function subscribeFriends() {
+  if (friendsChannel || !client || !user) return;
+  friendsChannel = client.channel('friendships-' + user.id)
+    .on('postgres_changes',{event:'INSERT',schema:'public',table:'friendship_events',filter:`recipient_id=eq.${user.id}`},() => {
+      clearTimeout(friendsRefreshTimer); friendsRefreshTimer = setTimeout(() => loadFriends().catch(console.error),200);
+    }).subscribe();
+}
+async function loadFriends() {
+  if (!user) return;
+  const uid = user.id, version = ++friendsVersion;
+  const {data,error} = await client.rpc('list_friendships');
+  if (error && !['PGRST202','42883'].includes(error.code)) throw error;
+  const result = error ? [] : (data || []); await Promise.all(result.map(resolveAvatar));
+  if (!user || user.id !== uid || version !== friendsVersion) return;
+  friends = result; friendsAvailable = !error;
+  if (friendsAvailable) subscribeFriends();
+  renderFriends();
+}
+function renderFriends() {
+  const incoming = friends.filter(f => f.status === 'incoming').length;
+  const total = friends.filter(f => f.status === 'friend').length;
+  $('#friends-badge').textContent = incoming; $('#friends-badge').classList.toggle('hidden', !incoming);
+  $('#incoming-count').textContent = incoming ? String(incoming) : ''; $('#friends-count').textContent = String(total);
+  $('#friends-open').classList.toggle('active',friendsViewOpen);
+  document.querySelectorAll('[data-friends-tab]').forEach(button => { const active = button.dataset.friendsTab === friendsTab; button.classList.toggle('active',active); button.setAttribute('aria-pressed',String(active)); });
+  $('#friends-add-panel').classList.toggle('hidden',friendsTab !== 'add');
+  $('#friends-list-panel').classList.toggle('hidden',friendsTab === 'add');
+  const notice = $('#friends-notice'); notice.classList.toggle('hidden',friendsAvailable);
+  notice.textContent = friendsAvailable ? '' : 'Для друзей необходимо выполнить обновлённый setup_all.sql в Supabase и обновить страницу.';
+  if (!friendsAvailable || friendsTab === 'add') { $('#friends-list').replaceChildren(); return; }
+  const type = {friends:'friend',incoming:'incoming',outgoing:'outgoing'}[friendsTab] || 'friend';
+  const list = friends.filter(f => f.status === type);
+  $('#friends-list-title').textContent = ({friends:'ВСЕ ДРУЗЬЯ',incoming:'ВХОДЯЩИЕ ЗАЯВКИ',outgoing:'ИСХОДЯЩИЕ ЗАЯВКИ'})[friendsTab] + ' — ' + list.length;
+  const markup = list.length ? list.map(f => {
+    const name = escapeHTML(f.nickname || 'Пользователь'), id = escapeHTML(f.id);
+    const actions = f.status === 'friend'
+      ? `<button type="button" class="friend-action" data-friend-action="message" data-id="${id}" title="Написать" aria-label="Написать ${name}">✉</button><button type="button" class="friend-action danger" data-friend-action="remove" data-id="${id}" title="Удалить из друзей" aria-label="Удалить из друзей ${name}">×</button>`
+      : f.status === 'incoming'
+        ? `<button type="button" class="friend-action accept" data-friend-action="accept" data-id="${id}" title="Принять заявку" aria-label="Принять заявку ${name}">✓</button><button type="button" class="friend-action danger" data-friend-action="decline" data-id="${id}" title="Отклонить заявку" aria-label="Отклонить заявку ${name}">×</button>`
+        : `<button type="button" class="friend-action danger" data-friend-action="cancel" data-id="${id}" title="Отменить заявку" aria-label="Отменить заявку ${name}">×</button>`;
+    const status = {friend:'Друг',incoming:'Входящая заявка',outgoing:'Заявка отправлена'}[f.status];
+    return `<div class="friend-row" data-friend-id="${id}"><span class="avatar friend-avatar" style="background:${avatarColor(f.avatar_color)}">${avatarContents(f,f.nickname)}</span><span class="friend-info"><strong>${name}</strong><small>${escapeHTML(f.username ? '@' + f.username : status)} · ${status}</small></span><span class="friend-actions">${actions}</span></div>`;
+  }).join('') : `<div class="friends-empty">${friendsTab === 'friends' ? 'Здесь появятся твои друзья.' : friendsTab === 'incoming' ? 'Входящих заявок пока нет.' : 'Нет отправленных заявок.'}</div>`;
+  // Сохраняем существующие фотографии при обновлении статусов и счётчиков.
+  const container = $('#friends-list'), template = document.createElement('template'); template.innerHTML = markup;
+  const existing = new Map([...container.querySelectorAll(':scope > .friend-row')].map(row => [row.dataset.friendId,row]));
+  const wanted = new Set(); let position = container.firstElementChild;
+  for (const fresh of [...template.content.children]) {
+    let node = fresh;
+    if (fresh.classList.contains('friend-row')) {
+      const id = fresh.dataset.friendId; wanted.add(id); const old = existing.get(id);
+      if (old) {
+        for (const name of ['friend-avatar','friend-info','friend-actions']) {
+          const before = old.querySelector('.' + name), after = fresh.querySelector('.' + name);
+          if (before.outerHTML !== after.outerHTML) before.replaceWith(after);
+        }
+        node = old;
+      }
+    }
+    if (node !== position) container.insertBefore(node,position);
+    position = node.nextElementSibling;
+  }
+  for (const row of [...container.children]) if (row.classList.contains('friend-row') ? !wanted.has(row.dataset.friendId) : row !== container.firstElementChild || wanted.size > 0) row.remove();
+}
+function openFriendsView(tab = friendsTab) {
+  friendsTab = tab; friendsViewOpen = true; selectedCommunityId = null; activeRoom = null; ++messageLoadVersion; clearReply();
+  $('#chat').classList.add('hidden'); $('#empty-state').classList.add('hidden'); $('#friends-view').classList.remove('hidden'); $('#app').classList.add('chat-open');
+  renderRooms(); renderFriends(); syncCallDock(); if (user) loadFriends().catch(console.error);
+}
+$('#friends-open').addEventListener('click',() => openFriendsView('friends'));
+$('#friends-back').addEventListener('click',() => { $('#app').classList.remove('chat-open'); syncCallDock(); });
+$('.friends-tabs').addEventListener('click',e => { const button = e.target.closest('[data-friends-tab]'); if (!button) return; friendsTab = button.dataset.friendsTab; renderFriends(); });
+$('#friend-add-form').addEventListener('submit', async e => {
+  e.preventDefault(); if (!friendsAvailable) return notify('Сначала выполните обновлённый setup_all.sql в Supabase.');
+  const input = $('#friend-username'), name = input.value.trim(), button = e.submitter; if (!name) return; setBusy(button,true);
+  try {
+    const {error} = await client.rpc('send_friend_request_by_username',{p_username:name}); if (error) throw error;
+    if (input.value.trim() === name) input.value = ''; await loadFriends(); friendsTab = 'outgoing'; renderFriends(); notify('Заявка в друзья отправлена.');
+  } catch (error) { fail(error); } finally { setBusy(button,false); }
+});
+$('#friends-list').addEventListener('click', async e => {
+  const button = e.target.closest('[data-friend-action]'); if (!button) return;
+  const friend = friends.find(f => f.id === button.dataset.id); if (!friend) return;
+  const action = button.dataset.friendAction;
+  if (action === 'remove' && !window.confirm(`Удалить ${friend.nickname || 'пользователя'} из друзей? Существующая переписка сохранится.`)) return;
+  setBusy(button,true);
+  try {
+    if (action === 'message') {
+      if (friend.status !== 'friend') return;
+      const {data,error} = await client.rpc('create_room',{p_type:'direct',p_name:'',p_members:[friend.id]}); if (error) throw error;
+      await loadRooms(); await openRoom(data); return;
+    }
+    const result = action === 'accept' || action === 'decline'
+      ? await client.rpc('respond_friend_request',{p_target:friend.id,p_accept:action === 'accept'})
+      : await client.rpc('remove_friendship',{p_target:friend.id});
+    if (result.error) throw result.error;
+    await loadFriends(); notify(({accept:'Заявка принята.',decline:'Заявка отклонена.',cancel:'Заявка отменена.',remove:'Пользователь удалён из друзей.'})[action]);
+  } catch (error) { fail(error); } finally { setBusy(button,false); }
 });
 $('#room-list').addEventListener('click', e => { const button = e.target.closest('[data-id]'); if (button) openRoom(button.dataset.id).catch(fail); });
 function setRoomFilter(value) {
@@ -462,7 +571,7 @@ $('#filters').addEventListener('click', e => { const button = e.target.closest('
 $('.rail').addEventListener('click', e => {
   const communityButton = e.target.closest('[data-community-id]');
   if (communityButton) {
-    selectedCommunityId = communityButton.dataset.communityId;
+    selectedCommunityId = communityButton.dataset.communityId; friendsViewOpen = false; $('#friends-view').classList.add('hidden');
     refreshVisibleVoiceRoster().catch(console.error);
     const community = communities.find(c => c.id === selectedCommunityId);
     const roomId = community?.channels.find(id => rooms.some(room => room.id === id));
@@ -470,7 +579,7 @@ $('.rail').addEventListener('click', e => {
     return;
   }
   const filterButton = e.target.closest('[data-rail-filter]');
-  if (filterButton) { selectedCommunityId = null; setRoomFilter(filterButton.dataset.railFilter); }
+  if (filterButton) { selectedCommunityId = null; setRoomFilter(filterButton.dataset.railFilter); openFriendsView(); }
 });
 $('#search').addEventListener('input', renderRooms);
 $('#back').addEventListener('click', () => { $('#app').classList.remove('chat-open'); syncCallDock(); });

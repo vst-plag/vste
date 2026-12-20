@@ -19,6 +19,7 @@ parts = [
     'upgrade_community_settings_deletion.sql',
     'upgrade_voice_invites.sql',
     'upgrade_discord_features.sql',
+    'upgrade_friends.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.
