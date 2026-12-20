@@ -732,6 +732,10 @@ function updateProfilePreview() {
   const name = $('#profile-nickname').value.trim() || 'Ваш никнейм';
   const handle = $('#profile-username').value.trim().toLowerCase();
   $('#preview-name').textContent = name; $('#preview-username').textContent = usernameLabel(handle);
+  const status=$('#profile-status').value.trim(), pronouns=$('#profile-pronouns').value.trim();
+  $('#profile-live-status').textContent=status; $('#profile-live-status').classList.toggle('hidden',!status); $('#profile-live-pronouns').textContent=pronouns;
+  $('#profile-live-bio').textContent=$('#profile-bio').value.trim() || 'Пока ничего не написано.';
+  $('#profile-live-created').textContent=formatProfileDate(profile?.created_at);
   const preview = cropImage ? $('#avatar-crop').toDataURL('image/png') : (!removeAvatar ? profile?.avatar_url : null);
   $('#preview-avatar').innerHTML = preview ? `<img src="${escapeHTML(preview)}" alt="">` : escapeHTML(initial(name));
   $('#preview-avatar').style.background = avatarColor(profile.avatar_color);
@@ -742,7 +746,7 @@ async function openSettings(tab = 'appearance') {
     await Promise.all([resolveAvatar(profile),resolveBanner(profile)]);
     clearAvatarPreview(); clearProfileBannerPreview(); $('#avatar-file').value = '';
     $('#profile-nickname').value = profile.nickname; $('#profile-username').value = profile.username || '';
-    $('#profile-bio').value = profile.bio || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
+    $('#profile-bio').value = profile.bio || ''; $('#profile-status').value=profile.status_text || ''; $('#profile-pronouns').value=profile.pronouns || ''; $('#profile-banner').value = validColor(profile.banner_color || '#59233c');
     updateProfilePreview(); updateProfileBannerPreview();
   } else $('#accent-color').value = themeColor(profile.accent_color);
   $('#profile-dialog').classList.toggle('profile-editor-mode',tab === 'profile');
@@ -789,7 +793,7 @@ $('#avatar-crop').addEventListener('keydown', e => {
   if (e.key === 'ArrowUp') cropY -= amount; if (e.key === 'ArrowDown') cropY += amount;
   drawAvatarCrop();
 });
-['#profile-nickname','#profile-username'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
+['#profile-nickname','#profile-username','#profile-bio','#profile-status','#profile-pronouns'].forEach(id => $(id).addEventListener('input', updateProfilePreview));
 $('#profile-form').addEventListener('submit', async e => {
   e.preventDefault(); if (cropLoading) return notify('Подождите, пока загрузится фотография.');
   const button = e.submitter; const nickname = $('#profile-nickname').value.trim();
@@ -799,7 +803,7 @@ $('#profile-form').addEventListener('submit', async e => {
   setBusy(button, true);
   let uploadedPath = null, saved = false;
   const previousPath = profile.avatar_path, previousBannerPath=profile.banner_path, uid = user.id, bannerFile=profileBannerFile, removeBanner=profileBannerRemove;
-  const bio=$('#profile-bio').value.trim(), bannerColor=validColor($('#profile-banner').value), savedAvatarColor=validColor(profile.avatar_color), savedAccentColor=validColor(profile.accent_color);
+  const bio=$('#profile-bio').value.trim(), statusText=$('#profile-status').value.trim(), pronouns=$('#profile-pronouns').value.trim(), bannerColor=validColor($('#profile-banner').value), savedAvatarColor=validColor(profile.avatar_color), savedAccentColor=validColor(profile.accent_color);
   try {
     let banner_path=removeBanner ? null : previousBannerPath || null;
     if (bannerFile) { const bannerPath=`${uid}/${crypto.randomUUID()}`; const result=await client.storage.from('profile-banners').upload(bannerPath,bannerFile,{contentType:bannerFile.type,upsert:false}); if(result.error) throw result.error; banner_path=bannerPath; }
@@ -813,8 +817,8 @@ $('#profile-form').addEventListener('submit', async e => {
       avatar_path = uploadedPath;
     }
     if (!user || user.id!==uid) throw new Error('Сеанс изменился. Попробуйте снова.');
-    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, banner_path, bio, banner_color:bannerColor, avatar_color:savedAvatarColor, accent_color:savedAccentColor}).eq('id', uid).select().single();
-    if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); throw error; }
+    const {data, error} = await client.from('profiles').update({nickname, username, avatar_path, banner_path, bio, status_text:statusText, pronouns, banner_color:bannerColor, avatar_color:savedAvatarColor, accent_color:savedAccentColor}).eq('id', uid).select().single();
+    if (error) { if (error.code === '23505') throw new Error('Это имя пользователя уже занято. Выберите другое.'); if (['42703','PGRST204'].includes(error.code)) throw new Error('Для новых полей профиля выполните обновлённый setup_all.sql в Supabase.'); throw error; }
     saved = true; profile = data; await Promise.all([resolveAvatar(profile),resolveBanner(profile)]); applyProfile(); $('#profile-dialog').close();
     if (previousPath && previousPath !== avatar_path) { avatarCache.delete(previousPath); await client.storage.from('profile-avatars').remove([previousPath]); }
     await loadRooms(); notify('Профиль обновлён.');
@@ -1538,18 +1542,23 @@ $('#voice-test').addEventListener('click',async()=>{
     $('#voice-test').textContent='Остановить проверку';$('#voice-test-status').textContent='Говорите в микрофон: индикатор показывает уровень. Звук не записывается и не отправляется.'; await listVoiceDevices();
   } catch(error) { if(version===micTestVersion){stopMicTest();fail(error);} } finally {$('#voice-test').disabled=false;}
 });
+function formatProfileDate(date){return date && !Number.isNaN(new Date(date).getTime()) ? new Date(date).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}) : 'Неизвестно';}
 async function showUserCard(id) {
   if(!user || !id)return; const version=++profileCardVersion;
   const {data,error}=await client.from('profiles').select('*').eq('id',id).single(); if(error)throw error; await Promise.all([resolveAvatar(data),resolveBanner(data)]); if(version!==profileCardVersion || !user)return;
   paintBanner($('#user-card-banner'),data.banner_color,data.banner_url);$('#user-card-avatar').style.background=avatarColor(data.avatar_color);$('#user-card-avatar').innerHTML=avatarContents(data,data.nickname);
   $('#user-card-name').textContent=data.nickname;$('#user-card-username').textContent=usernameLabel(data.username);$('#user-card-bio').textContent=data.bio || 'Пока ничего не написано.';
-  $('#user-card-created').textContent=data.created_at ? new Date(data.created_at).toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'}) : 'Неизвестно';
-  selectedCardId=id; $('#user-card-edit').classList.toggle('hidden',id!==user.id); updateCardBlockButton(); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
+  $('#user-card-pronouns').textContent=data.pronouns || ''; $('#user-card-status').textContent=data.status_text || ''; $('#user-card-status').classList.toggle('hidden',!data.status_text);
+  $('#user-card-created').textContent=formatProfileDate(data.created_at);
+  selectedCardId=id; $('#user-card-edit').classList.toggle('hidden',id!==user.id); const existing=rooms.some(r=>r.type==='direct' && r.room_members.some(m=>m.user_id===id)); const friend=friends.some(f=>f.id===id && f.status==='friend'); $('#user-card-message').classList.toggle('hidden',id===user.id || (!existing && !friend)); updateCardBlockButton(); if(!$('#user-card-dialog').open)$('#user-card-dialog').showModal();
 }
 $('#profile-button').addEventListener('click',()=>showUserCard(user?.id).catch(fail));
 $('#user-card-close').addEventListener('click',()=>$('#user-card-dialog').close());
 $('#user-card-dialog').addEventListener('close',()=>{profileCardVersion++;selectedCardId=null;});
 $('#user-card-edit').addEventListener('click',()=>{$('#user-card-dialog').close();openSettings('profile').catch(fail);});
+$('#user-card-copy-id').addEventListener('click',async()=>{const id=selectedCardId;if(!id)return;try{if(!navigator.clipboard?.writeText)throw new Error('Копирование недоступно в этом браузере.');await navigator.clipboard.writeText(id);notify('ID скопирован.');}catch(error){fail(error);}});
+$('#user-card-message').addEventListener('click',async()=>{const id=selectedCardId,button=$('#user-card-message');if(!id || !user || id===user.id || button.disabled)return;const existing=rooms.find(r=>r.type==='direct' && r.room_members.some(m=>m.user_id===id));if(!existing && !friends.some(f=>f.id===id && f.status==='friend'))return notify('Новый личный чат доступен только друзьям.');setBusy(button,true);try{let roomId=existing?.id;if(!roomId){const {data,error}=await client.rpc('create_room',{p_type:'direct',p_name:'',p_members:[id]});if(error)throw error;roomId=data;await loadRooms();}if(selectedCardId===id && $('#user-card-dialog').open)$('#user-card-dialog').close();await openRoom(roomId);}catch(error){fail(error);}finally{setBusy(button,false);}});
+
 document.addEventListener('click',e=>{const b=e.target.closest('[data-profile-id]');if(b)showUserCard(b.dataset.profileId).catch(fail);});
 $('#chat-avatar').addEventListener('click',()=>{if(activeRoom?.type==='direct'){const other=activeRoom.room_members.find(m=>m.user_id!==user.id);if(other)showUserCard(other.user_id).catch(fail);}});
 
