@@ -46,6 +46,7 @@ parts = [
     'upgrade_message_edit_conflicts.sql',
     'upgrade_message_unread.sql',
     'upgrade_message_mark_unread.sql',
+    'upgrade_message_read_all.sql',
 ]
 header = '''-- ТОЧКА: единая установка и обновление Supabase.
 -- Выполняйте весь файл целиком в Supabase SQL Editor нужного проекта.

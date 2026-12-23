@@ -236,8 +236,8 @@ async function loadRooms() {
   imagesReady.then(()=>{if(user?.id===uid && version===loadVersion){renderRooms();if(activeRoom)updateChatHeader();}}).catch(console.error);
 }
 // Личные отметки прочтения: старые проекты без RPC продолжают открывать чаты.
-let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null,unreadPause=null,manualUnreadInFlight=new Map();
-function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();manualUnreadInFlight.clear();unreadPause=null;++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;$('#jump-latest-messages').classList.add('hidden');updateManualUnreadNotice();}
+let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null,unreadPause=null,manualUnreadInFlight=new Map(),readScopeInFlight=null;
+function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();manualUnreadInFlight.clear();if(readScopeInFlight?.button?._readScopeToken===readScopeInFlight){setBusy(readScopeInFlight.button,false);delete readScopeInFlight.button._readScopeToken;}readScopeInFlight=null;unreadPause=null;++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;$('#jump-latest-messages').classList.add('hidden');updateManualUnreadNotice();}
 function unreadFor(id){return unreadCounts.get(id) || 0;}
 function unreadLabel(count){return count>=100?'99+':String(count);}
 async function refreshUnreadCounts(){
@@ -245,11 +245,11 @@ async function refreshUnreadCounts(){
  const {data,error}=await client.rpc('list_my_unread_counts');if(user?.id!==uid || mediaCacheEpoch!==epoch || version!==unreadVersion || generation!==unreadGeneration)return;
  if(error){if(!['PGRST202','42883'].includes(error.code))console.warn('Не удалось обновить непрочитанные сообщения:',error);return;}
  const validRooms=new Set(rooms.map(r=>r.id)),next=new Map();for(const row of Array.isArray(data)?data:[]){const n=Number(row.count);if(validRooms.has(row.room_id) && Number.isInteger(n) && n>0)next.set(row.room_id,Math.min(n,100));}
- if(next.size!==unreadCounts.size || [...next].some(([id,count])=>unreadCounts.get(id)!==count)){unreadCounts=next;renderRooms();updateJumpLatest();}
+ if(next.size!==unreadCounts.size || [...next].some(([id,count])=>unreadCounts.get(id)!==count)){unreadCounts=next;renderRooms();updateJumpLatest();updateScopeReadButton();}
 }
 function readableAtBottom(roomId){const box=$('#messages');return !!user && activeRoom?.id===roomId && unreadDisplayedRoom===roomId && !document.hidden && !$('#chat').classList.contains('hidden') && !(window.matchMedia('(max-width:700px)').matches && !$('#app').classList.contains('chat-open')) && box.scrollHeight-box.scrollTop-box.clientHeight<120;}
 function queueReadMark(roomId){
- if(!readableAtBottom(roomId) || unreadInFlight.has(roomId) || manualUnreadInFlight.has(roomId) || unreadPause?.roomId===roomId)return;
+ if(!readableAtBottom(roomId) || unreadInFlight.has(roomId) || manualUnreadInFlight.has(roomId) || readScopeIncludes(readScopeInFlight,roomId) || unreadPause?.roomId===roomId)return;
  const message=currentMessages[currentMessages.length-1],uid=user.id,epoch=mediaCacheEpoch,generation=unreadGeneration;if(!message?.id || unreadMarked.get(roomId)===message.id)return;
  const token={messageId:message.id};unreadInFlight.set(roomId,token);
  token.done=Promise.resolve().then(()=>client.rpc('mark_room_read',{p_room_id:roomId,p_message_id:token.messageId})).then(({error})=>{
@@ -263,11 +263,12 @@ function updateManualUnreadNotice(){
  const visible=!!state && activeRoom?.id===state.roomId;notice.classList.toggle('hidden',!visible);
  const text=state?.pending?'Отмечаем сообщения непрочитанными…':'Сообщения отмечены непрочитанными. Автоматическое прочтение приостановлено.';
  $('#manual-unread-text').textContent=window.VsteI18n?.t(text) || text;
- resume.disabled=!!state?.pending;
+ resume.disabled=!!state?.pending;updateScopeReadButton();
 }
 async function markMessageUnread(roomId,messageId,button){
  const uid=user?.id,epoch=mediaCacheEpoch,generation=unreadGeneration;
  if(!uid || activeRoom?.id!==roomId || manualUnreadInFlight.has(roomId) || button.disabled)return;
+ if(readScopeIncludes(readScopeInFlight,roomId))return notify('Дождитесь завершения отметки прочитанного.');
  const previous=unreadPause?.roomId===roomId && !unreadPause.pending ? unreadPause : null,state={roomId,messageId,pending:true};manualUnreadInFlight.set(roomId,state);unreadPause=state;button.disabled=true;updateManualUnreadNotice();
  try{
   const existing=unreadInFlight.get(roomId);if(existing?.done)await existing.done;
@@ -287,6 +288,32 @@ async function markMessageUnread(roomId,messageId,button){
 }
 document.addEventListener('vste-language-changed',()=>{updateManualUnreadNotice();if(activeRoom){lastMessageRender=null;loadMessages(activeRoom.id).catch(console.error);}});
 $('#manual-unread-resume').addEventListener('click',()=>{const state=unreadPause;if(!state || state.pending || activeRoom?.id!==state.roomId)return;unreadPause=null;updateManualUnreadNotice();queueReadMark(state.roomId);});
+function readScopeIncludes(scope,roomId){return !!scope && !!roomId && (scope.rooms.has(roomId) || (scope.type==='community' && !!communities.find(c=>c.id===scope.id)?.channels?.includes(roomId)));}
+function updateScopeReadButton(){const roomId=activeRoom?.id;$('#mark-room-read').classList.toggle('hidden',!roomId || (!unreadFor(roomId) && unreadPause?.roomId!==roomId));}
+async function markReadScope(type,id,button){
+ const uid=user?.id,epoch=mediaCacheEpoch,generation=unreadGeneration;if(!uid || !id || button.disabled || !['room','community'].includes(type))return;
+ const community=type==='community' ? communities.find(c=>c.id===id) : null;
+ if((type==='room' && activeRoom?.id!==id) || (type==='community' && (!community || selectedCommunityId!==id)))return;
+ if(readScopeInFlight)return notify('Дождитесь завершения отметки прочитанного.');
+ const state={type,id,uid,epoch,generation,button,rooms:new Set(type==='room'?[id]:(community.channels || []))};
+ if([...manualUnreadInFlight.keys()].some(room=>readScopeIncludes(state,room)))return notify('Дождитесь завершения отметки непрочитанного.');
+ const prompt=type==='room'?'Пометить весь чат прочитанным, включая ещё не загруженные сообщения?':'Пометить прочитанными все текстовые каналы сообщества, включая ещё не загруженные сообщения?';
+ if(!window.confirm(window.VsteI18n?.t(prompt) || prompt))return;
+ if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || (type==='room' && activeRoom?.id!==id) || (type==='community' && (selectedCommunityId!==id || !communities.some(c=>c.id===id))))return;
+ if(readScopeInFlight || [...manualUnreadInFlight.keys()].some(room=>readScopeIncludes(state,room)))return notify('Дождитесь завершения другой отметки.');
+ readScopeInFlight=state;button._readScopeToken=state;setBusy(button,true);
+ try{
+  const waits=[...unreadInFlight.entries()].filter(([room])=>readScopeIncludes(state,room)).map(([,token])=>token.done).filter(Boolean);await Promise.all(waits);
+  if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || readScopeInFlight!==state || (type==='room' && activeRoom?.id!==id) || (type==='community' && (selectedCommunityId!==id || !communities.some(c=>c.id===id))))return;
+  const {error}=await client.rpc(type==='room'?'mark_room_latest_read':'mark_community_read',type==='room'?{p_room_id:id}:{p_community_id:id});
+  if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || readScopeInFlight!==state)return;if(error)throw error;
+  for(const room of unreadMarked.keys())if(readScopeIncludes(state,room))unreadMarked.delete(room);
+  if(unreadPause && readScopeIncludes(state,unreadPause.roomId)){unreadPause=null;updateManualUnreadNotice();}
+  refreshUnreadCounts().catch(console.error);notify(window.VsteI18n?.t('Отмечено прочитанным.') || 'Отмечено прочитанным.');
+ }catch(error){if(user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && readScopeInFlight===state){if(['PGRST202','42883'].includes(error.code))notify('Для отметок прочитанного выполните актуальный setup_all.sql.');else fail(error);}}
+ finally{if(readScopeInFlight===state)readScopeInFlight=null;if(button._readScopeToken===state){setBusy(button,false);delete button._readScopeToken;}if(user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && activeRoom && readScopeIncludes(state,activeRoom.id))queueReadMark(activeRoom.id);}
+}
+$('#mark-room-read').addEventListener('click',()=>{if(activeRoom)markReadScope('room',activeRoom.id,$('#mark-room-read'));});
 function updateJumpLatest(){
  const button=$('#jump-latest-messages'),box=$('#messages'),roomId=activeRoom?.id;
  const show=!!roomId && unreadDisplayedRoom===roomId && box.scrollHeight-box.scrollTop-box.clientHeight>=120;
@@ -491,7 +518,7 @@ function updateChatHeader() {
   $('#delete-room').setAttribute('aria-label', $('#delete-room').title);
   $('#audio-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type)); $('#video-call').classList.toggle('hidden', blockedDirect || !['direct','group'].includes(activeRoom.type));
   $('#channel-notice').textContent = blockedDirect ? 'Личное общение недоступно. История переписки сохранена.' : timeoutUntil ? `Общение в этом сообществе ограничено до ${timeoutUntil.toLocaleString()}. История сохранена.` : 'В этом канале публиковать сообщения могут создатель и администраторы.';
-  $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite);
+  $('#message-form').classList.toggle('hidden', !canWrite); $('#channel-notice').classList.toggle('hidden', canWrite); updateScopeReadButton();
 }
 async function openRoom(id) {
   if (!rooms.some(r=>r.id===id)) return;
@@ -1448,7 +1475,7 @@ $('#community-category-list').addEventListener('click',async e=>{
 });
 $('#community-text-category-move').addEventListener('click',e=>moveCommunityChannel(channelSettingsContext,'#community-text-category',e.currentTarget));
 $('#community-voice-category-move').addEventListener('click',e=>moveCommunityChannel(voiceSettingsContext,'#community-voice-category',e.currentTarget));
-$('#community-menu').addEventListener('click',async e=>{const button=e.target.closest('[data-community-menu-action]');if(!button || button.disabled)return;const action=button.dataset.communityMenuAction,id=selectedCommunityId,c=communities.find(x=>x.id===id);if(!c)return;closeCommunityMenu();const targets={members:'#community-members-open',invite:'#community-copy-invite',settings:'#community-settings-open',channel:'#community-create-channel',voice:'#community-create-voice'};if(targets[action]){if(action==='settings'&&c.owner_id!==user.id)return;if(action==='invite'&&!canManageCommunityInvites(c))return;if(['channel','voice'].includes(action)&&!canManageCommunityChannels(c))return;$(targets[action]).click();return;}if(action==='category'){await createCommunityCategory(id,button);return;}if(action==='revoke-invites'){await revokeCommunityInvites(id,button);return;}if(action==='notifications'){openNotificationScope('community',id);return;}if(action!=='leave' || c.owner_id===user.id)return;if(!window.confirm(`Покинуть сообщество «${c.name}»? Вы потеряете доступ к его каналам, но отправленные сообщения сохранятся.`))return;setBusy(button,true);try{const {error}=await client.rpc('leave_community',{p_community_id:id});if(error)throw error;if(groupCall?.voice && (c.voice_channels||[]).includes(groupCall.roomId))finishGroupCall(false);if(activeRoom && [...c.channels,...(c.voice_channels||[])].includes(activeRoom.id)){activeRoom=null;++messageLoadVersion;clearReply();$('#messages').replaceChildren();$('#chat').classList.add('hidden');$('#empty-state').classList.remove('hidden');$('#app').classList.remove('chat-open');syncCallDock();}if(selectedCommunityId===id)selectedCommunityId=null;await loadRooms();notify('Вы покинули сообщество.');}catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для выхода выполните обновлённый setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}});
+$('#community-menu').addEventListener('click',async e=>{const button=e.target.closest('[data-community-menu-action]');if(!button || button.disabled)return;const action=button.dataset.communityMenuAction,id=selectedCommunityId,c=communities.find(x=>x.id===id);if(!c)return;closeCommunityMenu();const targets={members:'#community-members-open',invite:'#community-copy-invite',settings:'#community-settings-open',channel:'#community-create-channel',voice:'#community-create-voice'};if(targets[action]){if(action==='settings'&&c.owner_id!==user.id)return;if(action==='invite'&&!canManageCommunityInvites(c))return;if(['channel','voice'].includes(action)&&!canManageCommunityChannels(c))return;$(targets[action]).click();return;}if(action==='category'){await createCommunityCategory(id,button);return;}if(action==='revoke-invites'){await revokeCommunityInvites(id,button);return;}if(action==='notifications'){openNotificationScope('community',id);return;}if(action==='read-all'){await markReadScope('community',id,button);return;}if(action!=='leave' || c.owner_id===user.id)return;if(!window.confirm(`Покинуть сообщество «${c.name}»? Вы потеряете доступ к его каналам, но отправленные сообщения сохранятся.`))return;setBusy(button,true);try{const {error}=await client.rpc('leave_community',{p_community_id:id});if(error)throw error;if(groupCall?.voice && (c.voice_channels||[]).includes(groupCall.roomId))finishGroupCall(false);if(activeRoom && [...c.channels,...(c.voice_channels||[])].includes(activeRoom.id)){activeRoom=null;++messageLoadVersion;clearReply();$('#messages').replaceChildren();$('#chat').classList.add('hidden');$('#empty-state').classList.remove('hidden');$('#app').classList.remove('chat-open');syncCallDock();}if(selectedCommunityId===id)selectedCommunityId=null;await loadRooms();notify('Вы покинули сообщество.');}catch(error){if(['PGRST202','42883'].includes(error.code))notify('Для выхода выполните обновлённый setup_all.sql в Supabase.');else fail(error);}finally{setBusy(button,false);}});
 
 // В сообществах доступны общие текстовые каналы.
 let communityDialogContext=null;
