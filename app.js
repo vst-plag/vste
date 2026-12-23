@@ -236,8 +236,8 @@ async function loadRooms() {
   imagesReady.then(()=>{if(user?.id===uid && version===loadVersion){renderRooms();if(activeRoom)updateChatHeader();}}).catch(console.error);
 }
 // Личные отметки прочтения: старые проекты без RPC продолжают открывать чаты.
-let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null;
-function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;$('#jump-latest-messages').classList.add('hidden');}
+let unreadCounts=new Map(),unreadMarked=new Map(),unreadInFlight=new Map(),unreadVersion=0,unreadGeneration=0,unreadDisplayedRoom=null,unreadPause=null,manualUnreadInFlight=new Map();
+function resetUnreadState(){unreadCounts.clear();unreadMarked.clear();unreadInFlight.clear();manualUnreadInFlight.clear();unreadPause=null;++unreadVersion;++unreadGeneration;unreadDisplayedRoom=null;$('#jump-latest-messages').classList.add('hidden');updateManualUnreadNotice();}
 function unreadFor(id){return unreadCounts.get(id) || 0;}
 function unreadLabel(count){return count>=100?'99+':String(count);}
 async function refreshUnreadCounts(){
@@ -249,15 +249,44 @@ async function refreshUnreadCounts(){
 }
 function readableAtBottom(roomId){const box=$('#messages');return !!user && activeRoom?.id===roomId && unreadDisplayedRoom===roomId && !document.hidden && !$('#chat').classList.contains('hidden') && !(window.matchMedia('(max-width:700px)').matches && !$('#app').classList.contains('chat-open')) && box.scrollHeight-box.scrollTop-box.clientHeight<120;}
 function queueReadMark(roomId){
- if(!readableAtBottom(roomId) || unreadInFlight.has(roomId))return;
+ if(!readableAtBottom(roomId) || unreadInFlight.has(roomId) || manualUnreadInFlight.has(roomId) || unreadPause?.roomId===roomId)return;
  const message=currentMessages[currentMessages.length-1],uid=user.id,epoch=mediaCacheEpoch,generation=unreadGeneration;if(!message?.id || unreadMarked.get(roomId)===message.id)return;
  const token={messageId:message.id};unreadInFlight.set(roomId,token);
- Promise.resolve().then(()=>client.rpc('mark_room_read',{p_room_id:roomId,p_message_id:token.messageId})).then(({error})=>{
+ token.done=Promise.resolve().then(()=>client.rpc('mark_room_read',{p_room_id:roomId,p_message_id:token.messageId})).then(({error})=>{
   if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || unreadInFlight.get(roomId)!==token)return;
   if(error){if(!['PGRST202','42883'].includes(error.code))console.warn('Не удалось отметить чат прочитанным:',error);return;}
   unreadMarked.set(roomId,token.messageId);refreshUnreadCounts().catch(console.error);token.succeeded=true;
  }).catch(console.error).finally(()=>{if(unreadInFlight.get(roomId)!==token)return;unreadInFlight.delete(roomId);if(token.succeeded && user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && currentMessages[currentMessages.length-1]?.id!==token.messageId)queueReadMark(roomId);});
 }
+function updateManualUnreadNotice(){
+ const notice=$('#manual-unread-notice'),resume=$('#manual-unread-resume'),state=unreadPause;
+ const visible=!!state && activeRoom?.id===state.roomId;notice.classList.toggle('hidden',!visible);
+ const text=state?.pending?'Отмечаем сообщения непрочитанными…':'Сообщения отмечены непрочитанными. Автоматическое прочтение приостановлено.';
+ $('#manual-unread-text').textContent=window.VsteI18n?.t(text) || text;
+ resume.disabled=!!state?.pending;
+}
+async function markMessageUnread(roomId,messageId,button){
+ const uid=user?.id,epoch=mediaCacheEpoch,generation=unreadGeneration;
+ if(!uid || activeRoom?.id!==roomId || manualUnreadInFlight.has(roomId) || button.disabled)return;
+ const previous=unreadPause?.roomId===roomId && !unreadPause.pending ? unreadPause : null,state={roomId,messageId,pending:true};manualUnreadInFlight.set(roomId,state);unreadPause=state;button.disabled=true;updateManualUnreadNotice();
+ try{
+  const existing=unreadInFlight.get(roomId);if(existing?.done)await existing.done;
+  if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation || activeRoom?.id!==roomId || unreadPause!==state || !currentMessages.some(m=>m.id===messageId))return;
+  const {error}=await client.rpc('mark_room_unread',{p_room_id:roomId,p_message_id:messageId});
+  if(user?.id!==uid || mediaCacheEpoch!==epoch || unreadGeneration!==generation)return;
+  if(error)throw error;
+  unreadMarked.delete(roomId);refreshUnreadCounts().catch(console.error);state.pending=false;
+  if(unreadPause===state && activeRoom?.id===roomId)updateManualUnreadNotice();
+ }catch(error){
+  if(user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && unreadPause===state){unreadPause=previous;updateManualUnreadNotice();if(['PGRST202','42883'].includes(error.code))notify('Для отметок непрочитанного выполните актуальный setup_all.sql.');else fail(error);}
+ }finally{
+  if(manualUnreadInFlight.get(roomId)===state)manualUnreadInFlight.delete(roomId);button.disabled=false;
+  if(unreadPause===state && state.pending){unreadPause=previous;updateManualUnreadNotice();if(user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && activeRoom?.id===roomId)notify('Сообщение больше недоступно.');}
+  if(user?.id===uid && mediaCacheEpoch===epoch && unreadGeneration===generation && unreadPause!==state && activeRoom?.id===roomId)queueReadMark(roomId);
+ }
+}
+document.addEventListener('vste-language-changed',()=>{updateManualUnreadNotice();if(activeRoom){lastMessageRender=null;loadMessages(activeRoom.id).catch(console.error);}});
+$('#manual-unread-resume').addEventListener('click',()=>{const state=unreadPause;if(!state || state.pending || activeRoom?.id!==state.roomId)return;unreadPause=null;updateManualUnreadNotice();queueReadMark(state.roomId);});
 function updateJumpLatest(){
  const button=$('#jump-latest-messages'),box=$('#messages'),roomId=activeRoom?.id;
  const show=!!roomId && unreadDisplayedRoom===roomId && box.scrollHeight-box.scrollTop-box.clientHeight>=120;
@@ -466,7 +495,7 @@ function updateChatHeader() {
 }
 async function openRoom(id) {
   if (!rooms.some(r=>r.id===id)) return;
-  if (activeRoom?.id !== id) { unreadDisplayedRoom=null; $('#jump-latest-messages').classList.add('hidden'); const restored=composerDrafts.get(id) || readSavedDraft(user?.id,id);if(restored)composerDrafts.set(id,restored);$('#message-input').value=restored?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
+  if (activeRoom?.id !== id) { unreadPause=null;updateManualUnreadNotice();unreadDisplayedRoom=null; $('#jump-latest-messages').classList.add('hidden'); const restored=composerDrafts.get(id) || readSavedDraft(user?.id,id);if(restored)composerDrafts.set(id,restored);$('#message-input').value=restored?.text || ''; resizeComposer(); if($('#community-pins-dialog').open)$('#community-pins-dialog').close();if($('#history-search-dialog').open)$('#history-search-dialog').close();if($('#message-context-dialog').open)$('#message-context-dialog').close(); clearReply(); closeMessageSearch(); messagePageRoom=id; messagePageLimit=100; $('#load-older-messages').classList.add('hidden'); }
   activeRoom = rooms.find(r => r.id === id); if (!activeRoom) return;
   selectedCommunityId = communities.find(c => c.channels.includes(id))?.id || null;
   friendsViewOpen = false; $('#friends-view').classList.add('hidden');
@@ -615,7 +644,8 @@ async function loadMessages(roomId) {
   const pinManager=typeof communities!=='undefined' && communities.some(c=>c.channels.includes(roomId) && c.can_manage_pins===true),messageManager=typeof communities!=='undefined' && communities.some(c=>c.channels.includes(roomId) && c.can_manage_messages===true);
   const byId = new Map(data.map(m => [m.id,m])), reactionByMessage = new Map();
   for (const reaction of reactions) { if (!reactionByMessage.has(reaction.message_id)) reactionByMessage.set(reaction.message_id,[]); reactionByMessage.get(reaction.message_id).push(reaction); }
-  const contentKey = JSON.stringify([roomId,data,attachments,features,pinManager,messageManager,profile?.nickname,profile?.avatar_url,profile?.avatar_color,typeof appPreferences==='undefined' || appPreferences.showImagePreviews]);
+  const markUnreadLabel=typeof window!=='undefined' ? (window.VsteI18n?.t('Пометить непрочитанным отсюда') || 'Пометить непрочитанным отсюда') : 'Пометить непрочитанным отсюда';
+  const contentKey = JSON.stringify([roomId,data,attachments,features,pinManager,messageManager,markUnreadLabel,profile?.nickname,profile?.avatar_url,profile?.avatar_color,typeof appPreferences==='undefined' || appPreferences.showImagePreviews]);
   const renderKey = JSON.stringify([contentKey,reactions]);
   if (lastMessageRender === renderKey) { if (typeof applyMessageSearch === 'function') applyMessageSearch(); if(typeof onUnreadMessagesRendered==='function')onUnreadMessagesRendered(roomId); return; }
   const container = $('#messages'), nearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
@@ -638,7 +668,7 @@ async function loadMessages(roomId) {
     const parent = m.reply_to && byId.get(m.reply_to);
     const reply = parent ? `<div class="message-reply">↪ ${escapeHTML(parent.profiles?.nickname || 'Участник')}: ${escapeHTML((parent.content || parent.file_name || 'Вложение').slice(0,120))}</div>` : '';
     const counts = countsFor(m);
-    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button><button type="button" data-message-action="quote" data-id="${escapeHTML(m.id)}" title="Цитировать текст" aria-label="Цитировать текст">❞</button><button type="button" data-message-action="copy" data-id="${escapeHTML(m.id)}" title="Копировать текст" aria-label="Копировать текст">⧉</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${pinManager ? `<button type="button" data-message-action="pin" data-id="${escapeHTML(m.id)}" title="Закрепить сообщение" aria-label="Закрепить сообщение">📌</button>` : ''}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id || messageManager ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
+    const actions = features ? `<div class="message-actions"><button type="button" data-message-action="reply" data-id="${escapeHTML(m.id)}" title="Ответить" aria-label="Ответить">↩</button><button type="button" data-message-action="quote" data-id="${escapeHTML(m.id)}" title="Цитировать текст" aria-label="Цитировать текст">❞</button><button type="button" data-message-action="copy" data-id="${escapeHTML(m.id)}" title="Копировать текст" aria-label="Копировать текст">⧉</button><button type="button" data-message-action="mark-unread" data-id="${escapeHTML(m.id)}" title="${escapeHTML(markUnreadLabel)}" aria-label="${escapeHTML(markUnreadLabel)}">◉</button>${['👍','❤️','😂','🎉','😍','😮','😢','😡','🔥','👏','🙏','👎'].map(emoji => `<button type="button" data-message-action="reaction" data-id="${escapeHTML(m.id)}" data-emoji="${emoji}" title="Реакция ${emoji}">${emoji}</button>`).join('')}${pinManager ? `<button type="button" data-message-action="pin" data-id="${escapeHTML(m.id)}" title="Закрепить сообщение" aria-label="Закрепить сообщение">📌</button>` : ''}${m.sender_id === user.id && m.content ? `<button type="button" data-message-action="edit" data-id="${escapeHTML(m.id)}" title="Изменить" aria-label="Изменить">✎</button>` : ''}${m.sender_id === user.id || messageManager ? `<button type="button" class="delete-message" data-message-action="delete" data-id="${escapeHTML(m.id)}" title="Удалить сообщение" aria-label="Удалить сообщение">🗑</button>` : ''}</div>` : '';
     const author = m.sender_id === user.id ? profile : m.profiles;
     return `<div class="message ${m.sender_id === user.id ? 'mine' : ''}" data-message-id="${escapeHTML(m.id)}"><button type="button" class="message-author-avatar" data-profile-id="${escapeHTML(m.sender_id)}" aria-label="Открыть профиль" style="background:${avatarColor(author?.avatar_color)}">${avatarContents(author, author?.nickname || 'Участник')}</button>${reply}<div class="message-meta">${escapeHTML(m.sender_id === user.id ? (profile?.nickname || 'Вы') : (m.profiles?.nickname || 'Пользователь'))} <time>${formatTime(m.created_at)}</time></div><div class="bubble">${renderMessageText(m.file_path && /^image\/(jpeg|png|gif|webp|avif)$/i.test(m.file_type || '') && m.content === '📎 Файл' ? '' : m.content)}${m.file_path ? renderAttachment(m, attachments[index]) : ''}${m.edited_at ? ' <small class="edited-label">(изменено)</small>' : ''}</div>${counts ? `<div class="message-reactions">${counts}</div>` : ''}${actions}</div>`;
   }).join('') : '<div class="list-empty">Пока тихо. Начните разговор первым!</div>';
@@ -976,6 +1006,7 @@ $('#messages').addEventListener('click', async e => {
     const insert=prefix+quote+suffix;if(input.value.length-(end-start)+insert.length>input.maxLength)return notify('Цитата не помещается в сообщение. Сократите черновик или скопируйте часть текста.');
     input.setRangeText(insert,start,end,'end');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();return;
   }
+  if (button.dataset.messageAction === 'mark-unread') return markMessageUnread(roomId,message.id,button);
   if (button.dataset.messageAction === 'reaction') return toggleReactionInstant(roomId,message.id,button.dataset.emoji);
   let result;
   try {
